@@ -27,6 +27,7 @@ Type=simple
 User=flixer
 Group=flixer
 Environment=PORT=8092
+Environment=APP_VERSION=${VERSION}
 Environment=ROLE=all
 Environment=FFMPEG_PATH=ffmpeg
 Environment=FFPROBE_PATH=ffprobe
