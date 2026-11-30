@@ -20,7 +20,8 @@ chmod 0755 "$PKG_DIR/usr/local/bin/flixer-indexer"
 cat <<EOF >"$PKG_DIR/lib/systemd/system/flixer-indexer.service"
 [Unit]
 Description=Flixer Media Library Indexer
-After=network.target redis-server.service flixer-logger.service flixer-api.service
+After=network.target redis-server.service flixer-secrets.service flixer-logger.service flixer-api.service
+Wants=redis-server.service flixer-secrets.service flixer-logger.service flixer-api.service
 
 [Service]
 Type=simple
