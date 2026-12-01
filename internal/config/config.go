@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -183,10 +184,19 @@ func Load() (Config, error) {
 		return Config{}, errors.New("REDIS_DB must be a non-negative integer")
 	}
 
+	budget := max(1, EffectiveCPUs()/2)
 	defaults := map[string]int{
-		QueueScan: 2, QueueIdentify: 12, QueueMetadata: 12,
-		QueueImages: 8, QueueProbe: 12, QueueRefresh: 4, QueueTrickplay: 6, QueueThemes: 6, QueueLyrics: 2,
-		QueueIntroMovies: 2, QueueIntroEpisodes: 4,
+		QueueScan:          max(1, min(2, budget/2)),
+		QueueIdentify:      max(2, min(6, budget*2)),
+		QueueMetadata:      max(2, min(6, budget*2)),
+		QueueImages:        max(2, min(4, budget)),
+		QueueProbe:         max(1, min(4, budget)),
+		QueueRefresh:       max(1, min(3, budget)),
+		QueueTrickplay:     max(1, min(2, budget/2)),
+		QueueThemes:        max(1, min(2, budget/2)),
+		QueueLyrics:        1,
+		QueueIntroMovies:   2,
+		QueueIntroEpisodes: 2,
 	}
 	concurrency := make(map[string]int, len(defaults))
 	for queue, fallback := range defaults {
@@ -390,6 +400,31 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// EffectiveCPUs returns the container cgroup CPU limit when set, capped by runtime.NumCPU().
+func EffectiveCPUs() int {
+	host := max(1, runtime.NumCPU())
+	if raw, err := os.ReadFile("/sys/fs/cgroup/cpu.max"); err == nil {
+		fields := strings.Fields(string(raw))
+		if len(fields) == 2 && fields[0] != "max" {
+			quota, errQ := strconv.ParseInt(fields[0], 10, 64)
+			period, errP := strconv.ParseInt(fields[1], 10, 64)
+			if errQ == nil && errP == nil && quota > 0 && period > 0 {
+				return min(host, max(1, int((quota+period-1)/period)))
+			}
+		}
+	}
+	if rawQ, errQ := os.ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"); errQ == nil {
+		if rawP, errP := os.ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_period_us"); errP == nil {
+			quota, err1 := strconv.ParseInt(strings.TrimSpace(string(rawQ)), 10, 64)
+			period, err2 := strconv.ParseInt(strings.TrimSpace(string(rawP)), 10, 64)
+			if err1 == nil && err2 == nil && quota > 0 && period > 0 {
+				return min(host, max(1, int((quota+period-1)/period)))
+			}
+		}
+	}
+	return host
 }
 
 // legacyEnv reads name, falling back to the variable it replaced so existing deployments keep working.

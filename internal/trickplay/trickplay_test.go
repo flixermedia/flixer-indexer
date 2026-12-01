@@ -30,7 +30,7 @@ func TestKeyAndFFmpegArgs(t *testing.T) {
 	}
 	args := ffmpegArgs("/media/movie.mkv", "/cache/%d.jpg", 10, 320)
 	joined := strings.Join(args, " ")
-	for _, expected := range []string{"-map 0:v:0", "-an", "-sn", "fps=1/10,scale=320:-2,showinfo,tile=10x10", "-q:v 5", "-threads 2", "/cache/%d.jpg"} {
+	for _, expected := range []string{"-map 0:v:0", "-an", "-sn", "fps=1/10,scale=320:-2,showinfo,tile=10x10", "-q:v 5", "-threads 1", "/cache/%d.jpg"} {
 		if !strings.Contains(joined, expected) {
 			t.Errorf("ffmpeg args %q missing %q", joined, expected)
 		}

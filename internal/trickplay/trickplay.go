@@ -169,7 +169,13 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 	if g.Runner != nil {
 		runErr = g.Runner(runCtx, g.FFmpeg, args, counter)
 	} else {
-		cmd := exec.CommandContext(runCtx, g.FFmpeg, args...)
+		var cmd *exec.Cmd
+		if niceBin, err := exec.LookPath("nice"); err == nil {
+			niceArgs := append([]string{"-n", "15", g.FFmpeg}, args...)
+			cmd = exec.CommandContext(runCtx, niceBin, niceArgs...)
+		} else {
+			cmd = exec.CommandContext(runCtx, g.FFmpeg, args...)
+		}
 		cmd.Stdout = nil
 		cmd.Stderr = counter
 		runErr = cmd.Run()
@@ -239,7 +245,7 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 
 func ffmpegArgs(input, output string, interval, width int) []string {
 	filter := fmt.Sprintf("fps=1/%d,scale=%d:-2,showinfo,tile=10x10", interval, width)
-	return []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin", "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", "5", "-threads", "2", "-start_number", "0", "-f", "image2", output}
+	return []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin", "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", "5", "-threads", "1", "-start_number", "0", "-f", "image2", output}
 }
 
 func generationTimeout(duration float64) time.Duration {
