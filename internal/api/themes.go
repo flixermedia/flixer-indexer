@@ -3,7 +3,9 @@ package api
 import (
 	"net/http"
 	"os"
+	"time"
 
+	"github.com/flixermedia/flixer-indexer/internal/models"
 	"github.com/flixermedia/flixer-indexer/internal/themes"
 )
 
@@ -94,4 +96,76 @@ func (s *Server) queueThemes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"queued": queued})
+}
+
+type checkThemeEntry struct {
+	ID   string      `json:"id"`
+	Task themes.Task `json:"task"`
+}
+
+type checkThemesRequest struct {
+	Items []checkThemeEntry `json:"items"`
+}
+
+type foundThemeEntry struct {
+	ID        string `json:"id"`
+	Location  string `json:"location"`
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"sizeBytes"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// checkThemes reports which of the requested media items currently have a downloaded theme song on disk.
+func (s *Server) checkThemes(w http.ResponseWriter, r *http.Request) {
+	var req checkThemesRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if len(req.Items) > maxThemeQueue {
+		writeError(w, http.StatusBadRequest, "too many items")
+		return
+	}
+	found := []foundThemeEntry{}
+	if s.Pipeline.Themes == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"found": found})
+		return
+	}
+	libs := map[string]models.Library{}
+	for _, entry := range req.Items {
+		if entry.ID == "" || entry.Task.LibraryID == "" || entry.Task.Path == "" {
+			continue
+		}
+		lib, ok := libs[entry.Task.LibraryID]
+		if !ok {
+			loaded, err := s.Pipeline.Library(r.Context(), entry.Task.LibraryID)
+			if err != nil {
+				continue
+			}
+			lib = loaded
+			libs[entry.Task.LibraryID] = lib
+		}
+		alongside, cached := s.Pipeline.Themes.Paths(lib, entry.Task, s.Pipeline.FolderRoot(lib, entry.Task.Path))
+		var matchedPath, location string
+		var matchedInfo os.FileInfo
+		if alongside != "" {
+			if info, err := os.Stat(alongside); err == nil && !info.IsDir() {
+				matchedPath, location, matchedInfo = alongside, "alongside", info
+			}
+		}
+		if matchedInfo == nil && cached != "" {
+			if info, err := os.Stat(cached); err == nil && !info.IsDir() {
+				matchedPath, location, matchedInfo = cached, "cache", info
+			}
+		}
+		if matchedInfo != nil {
+			found = append(found, foundThemeEntry{
+				ID:        entry.ID,
+				Location:  location,
+				Path:      matchedPath,
+				SizeBytes: matchedInfo.Size(),
+				UpdatedAt: matchedInfo.ModTime().UTC().Format(time.RFC3339),
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"found": found})
 }
