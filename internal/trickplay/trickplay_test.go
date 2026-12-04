@@ -220,12 +220,12 @@ func TestFrameCounterForwardsOutputWithoutPerFrameLines(t *testing.T) {
 
 func TestFFmpegArgsWithHardware(t *testing.T) {
 	nvenc := strings.Join(ffmpegArgsWithHardware("in.mkv", "out/%d.jpg", 10, 320, "nvenc", "1"), " ")
-	if !strings.Contains(nvenc, "-hwaccel cuda -hwaccel_device 1 -i in.mkv") {
-		t.Fatalf("expected cuda hwaccel_device 1 in %q", nvenc)
+	if !strings.Contains(nvenc, "-skip_frame nokey -hwaccel cuda -hwaccel_device 1 -i in.mkv") {
+		t.Fatalf("expected skip_frame nokey and cuda hwaccel_device 1 in %q", nvenc)
 	}
 	vaapi := strings.Join(ffmpegArgsWithHardware("in.mkv", "out/%d.jpg", 10, 320, "vaapi", "/dev/dri/renderD128"), " ")
-	if !strings.Contains(vaapi, "-hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mkv") {
-		t.Fatalf("expected vaapi_device in %q", vaapi)
+	if !strings.Contains(vaapi, "-skip_frame nokey -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mkv") {
+		t.Fatalf("expected skip_frame nokey and vaapi_device in %q", vaapi)
 	}
 }
 

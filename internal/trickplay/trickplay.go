@@ -284,7 +284,7 @@ func ffmpegArgs(input, output string, interval, width int) []string {
 
 func ffmpegArgsWithHardware(input, output string, interval, width int, hwAccel, gpuDevice string) []string {
 	filter := fmt.Sprintf("fps=1/%d,scale=%d:-2,showinfo,tile=10x10", interval, width)
-	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"}
+	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin", "-skip_frame", "nokey"}
 	switch hwAccel {
 	case "nvenc":
 		args = append(args, "-hwaccel", "cuda")
