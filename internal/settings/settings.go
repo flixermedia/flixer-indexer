@@ -173,6 +173,9 @@ func (r *Reloader) Reload(ctx context.Context) error {
 	}
 	r.Pipeline.SetSubtitles(subs, r.UA)
 	r.Pipeline.SetThemesEnabled(s.Themes != nil && s.Themes.Enabled)
+	if s.Transcoding != nil && r.Pipeline.Trickplay != nil {
+		r.Pipeline.Trickplay.SetTranscoding(s.Transcoding.HWAccel, s.Transcoding.GPUDevices)
+	}
 	if r.Pool == nil {
 		return nil
 	}

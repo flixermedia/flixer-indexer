@@ -117,12 +117,18 @@ type SubtitleSettings struct {
 }
 
 // Settings is the dynamic configuration flixer owns.
+type TranscodingSettings struct {
+	HWAccel    string   `json:"hwAccel"`
+	GPUDevices []string `json:"gpuDevices"`
+}
+
 type Settings struct {
 	Providers   map[string]ProviderSetting `json:"providers"`
 	Concurrency map[string]int             `json:"concurrency"`
 	Language    string                     `json:"language,omitempty"`
 	Subtitles   *SubtitleSettings          `json:"subtitles,omitempty"`
 	Themes      *ThemeSettings             `json:"themes,omitempty"`
+	Transcoding *TranscodingSettings       `json:"transcoding,omitempty"`
 	Plugins     []PluginModule             `json:"plugins,omitempty"`
 }
 

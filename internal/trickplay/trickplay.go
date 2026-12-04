@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flixermedia/flixer-indexer/internal/mediaid"
@@ -37,6 +38,25 @@ type Generator struct {
 	Width     int
 	Prober    Prober
 	Runner    func(context.Context, string, []string, io.Writer) error
+
+	mu         sync.RWMutex
+	hwAccel    string
+	gpuDevices []string
+	gpus       gpuScheduler
+}
+
+// SetTranscoding updates the hardware acceleration mode and allowed GPU device IDs from flixer's transcoding settings.
+func (g *Generator) SetTranscoding(hwAccel string, gpuDevices []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hwAccel = strings.TrimSpace(hwAccel)
+	g.gpuDevices = append([]string(nil), gpuDevices...)
+}
+
+func (g *Generator) transcodingConfig() (string, []string) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.hwAccel, append([]string(nil), g.gpuDevices...)
 }
 
 type Task struct {
@@ -164,21 +184,16 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 	timeout := generationTimeout(duration)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := ffmpegArgs(task.Path, pattern, g.Interval, g.Width)
-	runErr := error(nil)
-	if g.Runner != nil {
-		runErr = g.Runner(runCtx, g.FFmpeg, args, counter)
-	} else {
-		var cmd *exec.Cmd
-		if niceBin, err := exec.LookPath("nice"); err == nil {
-			niceArgs := append([]string{"-n", "15", g.FFmpeg}, args...)
-			cmd = exec.CommandContext(runCtx, niceBin, niceArgs...)
-		} else {
-			cmd = exec.CommandContext(runCtx, g.FFmpeg, args...)
-		}
-		cmd.Stdout = nil
-		cmd.Stderr = counter
-		runErr = cmd.Run()
+
+	hwAccel, allowedGPUs := g.transcodingConfig()
+	gpuDevice, releaseGPU := g.gpus.acquire(hwAccel, allowedGPUs)
+	args := ffmpegArgsWithHardware(task.Path, pattern, g.Interval, g.Width, hwAccel, gpuDevice)
+	runErr := g.runFFmpeg(runCtx, args, counter)
+	releaseGPU()
+	if runErr != nil && runCtx.Err() == nil && hwAccel != "" && hwAccel != "none" {
+		// Fall back to software decode if hardware decoding rejects an unusual stream profile.
+		counter = &frameCounter{sink: outputSink(ctx)}
+		runErr = g.runFFmpeg(runCtx, ffmpegArgs(task.Path, pattern, g.Interval, g.Width), counter)
 	}
 	counter.flush()
 	if runErr != nil {
@@ -243,9 +258,50 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 	return nil
 }
 
+func (g *Generator) runFFmpeg(ctx context.Context, args []string, counter *frameCounter) error {
+	if g.Runner != nil {
+		return g.Runner(ctx, g.FFmpeg, args, counter)
+	}
+	bin := g.FFmpeg
+	cmdArgs := args
+	if niceBin, err := exec.LookPath("nice"); err == nil {
+		cmdArgs = append([]string{"-n", "15", bin}, cmdArgs...)
+		bin = niceBin
+	}
+	if ioniceBin, err := exec.LookPath("ionice"); err == nil {
+		cmdArgs = append([]string{"-c", "3", bin}, cmdArgs...)
+		bin = ioniceBin
+	}
+	cmd := exec.CommandContext(ctx, bin, cmdArgs...)
+	cmd.Stdout = nil
+	cmd.Stderr = counter
+	return cmd.Run()
+}
+
 func ffmpegArgs(input, output string, interval, width int) []string {
+	return ffmpegArgsWithHardware(input, output, interval, width, "none", "")
+}
+
+func ffmpegArgsWithHardware(input, output string, interval, width int, hwAccel, gpuDevice string) []string {
 	filter := fmt.Sprintf("fps=1/%d,scale=%d:-2,showinfo,tile=10x10", interval, width)
-	return []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin", "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", "5", "-threads", "1", "-start_number", "0", "-f", "image2", output}
+	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin"}
+	switch hwAccel {
+	case "nvenc":
+		args = append(args, "-hwaccel", "cuda")
+		if gpuDevice != "" {
+			args = append(args, "-hwaccel_device", gpuDevice)
+		}
+	case "vaapi":
+		if gpuDevice != "" {
+			args = append(args, "-hwaccel", "vaapi", "-vaapi_device", gpuDevice)
+		} else {
+			args = append(args, "-hwaccel", "vaapi")
+		}
+	case "qsv":
+		args = append(args, "-hwaccel", "qsv")
+	}
+	args = append(args, "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", "5", "-threads", "1", "-start_number", "0", "-f", "image2", output)
+	return args
 }
 
 func generationTimeout(duration float64) time.Duration {

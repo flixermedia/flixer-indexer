@@ -217,3 +217,38 @@ func TestFrameCounterForwardsOutputWithoutPerFrameLines(t *testing.T) {
 		t.Fatalf("lines = %q", lines)
 	}
 }
+
+func TestFFmpegArgsWithHardware(t *testing.T) {
+	nvenc := strings.Join(ffmpegArgsWithHardware("in.mkv", "out/%d.jpg", 10, 320, "nvenc", "1"), " ")
+	if !strings.Contains(nvenc, "-hwaccel cuda -hwaccel_device 1 -i in.mkv") {
+		t.Fatalf("expected cuda hwaccel_device 1 in %q", nvenc)
+	}
+	vaapi := strings.Join(ffmpegArgsWithHardware("in.mkv", "out/%d.jpg", 10, 320, "vaapi", "/dev/dri/renderD128"), " ")
+	if !strings.Contains(vaapi, "-hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mkv") {
+		t.Fatalf("expected vaapi_device in %q", vaapi)
+	}
+}
+
+func TestTrickplayGPUSchedulerBalancesAndFilters(t *testing.T) {
+	s := &gpuScheduler{
+		discover: func(hwAccel string) []string {
+			if hwAccel == "nvenc" {
+				return []string{"0", "1"}
+			}
+			return nil
+		},
+	}
+	d1, rel1 := s.acquire("nvenc", nil)
+	d2, rel2 := s.acquire("nvenc", nil)
+	if d1 != "0" || d2 != "1" {
+		t.Fatalf("expected 0 and 1, got %q and %q", d1, d2)
+	}
+	rel1()
+	rel2()
+
+	d3, rel3 := s.acquire("nvenc", []string{"1"})
+	defer rel3()
+	if d3 != "1" {
+		t.Fatalf("expected filtered GPU 1, got %q", d3)
+	}
+}
