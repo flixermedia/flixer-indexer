@@ -61,7 +61,13 @@ func (p *Pipeline) handleLyrics(ctx context.Context, t *asynq.Task) error {
 	if err := json.Unmarshal(t.Payload(), &task); err != nil || task.TrackID == "" || task.Path == "" {
 		return fmt.Errorf("bad lyrics payload: %w", asynq.SkipRetry)
 	}
-	found, err := lyrics.Ensure(ctx, p.Lyrics, task.Path, p.LyricsDir, task.TrackID, task.Query)
+	storage := models.StorageCache
+	if task.LibraryID != "" {
+		if lib, err := p.Library(ctx, task.LibraryID); err == nil {
+			storage = lib.ImageStorage
+		}
+	}
+	found, err := lyrics.EnsureInStorage(ctx, p.Lyrics, task.Path, p.LyricsDir, task.TrackID, storage, task.Query)
 	if err != nil {
 		p.logger(ctx).Warn("lyrics download failed", "path", task.Path, "error", err)
 		return err

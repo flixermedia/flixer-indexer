@@ -301,6 +301,19 @@ func TestEnsureWritesBesideAudioThenFallsBackToStore(t *testing.T) {
 	if ok, _ := Ensure(context.Background(), nil, locked, store, "../escape", Query{}); ok {
 		t.Fatal("unsafe ids must be refused")
 	}
+
+	// Cache storage writes directly to the store even when the media directory is writable.
+	cacheStore := filepath.Join(t.TempDir(), "cache-lyrics")
+	cacheAudio := filepath.Join(t.TempDir(), "Cached.wav")
+	if ok, err := EnsureInStorage(context.Background(), f, cacheAudio, cacheStore, "cached-1", "cache", q); err != nil || !ok {
+		t.Fatalf("EnsureInStorage(cache) = %v, %v", ok, err)
+	}
+	if _, err := os.Stat(Path(cacheAudio)); err == nil {
+		t.Fatal("cache storage must not write a sidecar beside the audio")
+	}
+	if data, _ := os.ReadFile(filepath.Join(cacheStore, "cached-1.lrc")); string(data) != "[00:01.00]Hello" {
+		t.Fatalf("unexpected cached lyrics %q", data)
+	}
 }
 
 func TestGetRetriesAfterRateLimit(t *testing.T) {

@@ -252,3 +252,23 @@ func TestTrickplayGPUSchedulerBalancesAndFilters(t *testing.T) {
 		t.Fatalf("expected filtered GPU 1, got %q", d3)
 	}
 }
+
+func TestNeedsGenerationSkipsJellyfinTrickplayFolder(t *testing.T) {
+	root := t.TempDir()
+	video := filepath.Join(root, "The Saint (1997) - Bluray-720p.mkv")
+	if err := os.WriteFile(video, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpDir := filepath.Join(root, "The Saint (1997) - Bluray-720p.trickplay", "320 - 10x10")
+	if err := os.MkdirAll(tpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := &Generator{Directory: t.TempDir()}
+	needs, err := g.NeedsGeneration(Task{LibraryID: "lib", Path: video, RootID: "root", RelativePath: "The Saint (1997) - Bluray-720p.mkv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needs {
+		t.Fatal("expected NeedsGeneration to skip when Jellyfin .trickplay folder exists")
+	}
+}

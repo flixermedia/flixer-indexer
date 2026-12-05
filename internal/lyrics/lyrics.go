@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/flixermedia/flixer-indexer/internal/models"
 )
 
 const (
@@ -474,6 +476,13 @@ func (f *Fetcher) Fetch(ctx context.Context, q Query) (string, error) {
 // when lyrics are available afterwards. A download is attempted only when f is
 // set, and is saved next to the audio when that folder is writable, else to the store.
 func Ensure(ctx context.Context, f *Fetcher, audio, storeDir, id string, q Query) (bool, error) {
+	return EnsureInStorage(ctx, f, audio, storeDir, id, models.StorageAlongside, q)
+}
+
+// EnsureInStorage checks for existing lyrics and downloads missing lyrics into
+// the sidecar location when storage is alongside (falling back to storeDir), or
+// directly into storeDir when storage is cache.
+func EnsureInStorage(ctx context.Context, f *Fetcher, audio, storeDir, id, storage string, q Query) (bool, error) {
 	store := StorePath(storeDir, id)
 	if Exists(audio) || (store != "" && nonEmpty(store)) {
 		return true, nil
@@ -488,13 +497,15 @@ func Ensure(ctx context.Context, f *Fetcher, audio, storeDir, id string, q Query
 	if err != nil {
 		return false, err
 	}
-	// Next to the audio is preferred so the lyrics travel with the library; a read-only share falls back to the store.
-	sidecarErr := writeAtomic(filepath.Dir(audio), Path(audio), text)
-	if sidecarErr == nil {
-		return true, nil
-	}
-	if store == "" {
-		return false, sidecarErr
+	if storage == models.StorageAlongside || store == "" {
+		// Next to the audio is preferred when storing alongside media; a read-only share falls back to the store.
+		sidecarErr := writeAtomic(filepath.Dir(audio), Path(audio), text)
+		if sidecarErr == nil {
+			return true, nil
+		}
+		if store == "" {
+			return false, sidecarErr
+		}
 	}
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		return false, err

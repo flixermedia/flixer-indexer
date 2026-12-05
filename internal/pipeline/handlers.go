@@ -572,7 +572,7 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 	}
 	// A complete NFO skips metadata lookups, but episodes still need a provider-supplied still when no local thumb exists.
 	if len(w.Jobs) == 0 || hasJob(w, "images", "descriptions") {
-		if !(w.NFOComplete && !w.Force) || hasProviderLookupNeed(w) || (w.NFOComplete && needsPersonPhotoLookup(w.Item)) {
+		if !(w.NFOComplete && !w.Force) || len(w.Item.ProviderIDs) == 0 || hasProviderLookupNeed(w) || (w.NFOComplete && needsPersonPhotoLookup(w.Item)) {
 			lib, err := p.Library(ctx, w.Item.LibraryID)
 			if err != nil {
 				return err
@@ -584,6 +584,9 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 			} else if w.ManualMatch {
 				return fmt.Errorf("cannot resolve a manual match: no metadata provider is configured")
 			}
+		} else if w.Item.MatchConfidence == "" && len(w.Item.ProviderIDs) > 0 {
+			w.Item.MatchConfidence = models.MatchConfidenceHigh
+			w.Item.MatchEvidence = "nfo_provider_id"
 		}
 	}
 	if len(w.Jobs) > 0 && !hasJob(w, "images") {
@@ -871,8 +874,16 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 	}
 	if p.IsTrickplayEnabled() && (item.Type == models.ItemMovie || item.Type == models.ItemEpisode || item.Type == models.ItemVideo) && item.RootID != "" && item.RelativePath != "" {
 		task := trickplay.Task{LibraryID: item.LibraryID, Path: item.Path, RootID: item.RootID, RelativePath: item.RelativePath}
-		if _, enqueueErr := p.Enqueue(ctx, config.QueueTrickplay, TypeTrickplay, task, 1); enqueueErr != nil {
-			p.logger(ctx).Warn("could not queue trickplay", "library", item.LibraryID, "error", enqueueErr)
+		shouldQueue := true
+		if p.Trickplay != nil {
+			if needs, checkErr := p.Trickplay.NeedsGeneration(task); checkErr == nil && !needs {
+				shouldQueue = false
+			}
+		}
+		if shouldQueue {
+			if _, enqueueErr := p.Enqueue(ctx, config.QueueTrickplay, TypeTrickplay, task, 1); enqueueErr != nil {
+				p.logger(ctx).Warn("could not queue trickplay", "library", item.LibraryID, "error", enqueueErr)
+			}
 		}
 	}
 	p.queueTheme(ctx, *item)

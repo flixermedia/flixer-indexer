@@ -55,6 +55,37 @@ func TestParseEpisode(t *testing.T) {
 	}
 }
 
+func TestParseAlbum(t *testing.T) {
+	data, err := Parse([]byte(`<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<album>
+  <title>The Visitors</title>
+  <year>2012</year>
+  <review>Eighth studio album by ABBA.</review>
+  <genre>Pop</genre>
+  <artist>ABBA</artist>
+  <albumartist>ABBA</albumartist>
+  <musicbrainzalbumid>5fe0dbc4-6da4-43d4-80e6-09a4e204b31b</musicbrainzalbumid>
+  <musicbrainzreleasegroupid>76bb9f69-b5c1-31be-9bbf-b4b3d98988b0</musicbrainzreleasegroupid>
+  <audiodbalbumid>2109873</audiodbalbumid>
+  <discogsid>618301</discogsid>
+</album>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.Metadata.AlbumArtist != "ABBA" || data.Metadata.Artist != "ABBA" {
+		t.Errorf("artists = %+v", data.Metadata)
+	}
+	if data.IDs["musicbrainz"] != "5fe0dbc4-6da4-43d4-80e6-09a4e204b31b" ||
+		data.IDs["musicbrainzReleaseGroup"] != "76bb9f69-b5c1-31be-9bbf-b4b3d98988b0" ||
+		data.IDs["audiodb"] != "2109873" ||
+		data.IDs["discogs"] != "618301" {
+		t.Errorf("ids = %v", data.IDs)
+	}
+	if !data.Complete() {
+		t.Error("expected album NFO to be complete")
+	}
+}
+
 func TestParseGarbage(t *testing.T) {
 	if _, err := Parse([]byte("not xml at all")); err == nil {
 		t.Error("expected an error")

@@ -48,6 +48,7 @@ type document struct {
 	Writers       []string `xml:"credits"`
 	Countries     []string `xml:"country"`
 	Artists       []string `xml:"artist"`
+	AlbumArtists  []string `xml:"albumartist"`
 	Set           struct {
 		Name string `xml:"name"`
 	} `xml:"set"`
@@ -57,11 +58,15 @@ type document struct {
 		Max   string `xml:"max,attr"`
 		Value string `xml:"value"`
 	} `xml:"ratings>rating"`
-	ID        string `xml:"id"`
-	TMDBID    string `xml:"tmdbid"`
-	IMDBID    string `xml:"imdbid"`
-	TVDBID    string `xml:"tvdbid"`
-	AniDBID   string `xml:"anidbid"`
+	ID                       string `xml:"id"`
+	TMDBID                   string `xml:"tmdbid"`
+	IMDBID                   string `xml:"imdbid"`
+	TVDBID                   string `xml:"tvdbid"`
+	AniDBID                  string `xml:"anidbid"`
+	MusicBrainzAlbumID       string `xml:"musicbrainzalbumid"`
+	MusicBrainzReleaseGroupID string `xml:"musicbrainzreleasegroupid"`
+	AudioDBAlbumID           string `xml:"audiodbalbumid"`
+	DiscogsID                string `xml:"discogsid"`
 	UniqueIDs []struct {
 		Type  string `xml:"type,attr"`
 		Value string `xml:",chardata"`
@@ -127,6 +132,12 @@ func convert(d document) *Data {
 	if artists := trimAll(d.Artists); len(artists) > 0 {
 		meta.Artist, meta.AlbumArtist = artists[0], artists[0]
 	}
+	if albumArtists := trimAll(d.AlbumArtists); len(albumArtists) > 0 {
+		meta.AlbumArtist = albumArtists[0]
+		if meta.Artist == "" {
+			meta.Artist = albumArtists[0]
+		}
+	}
 	meta.PremiereDate = firstNonEmpty(d.Premiered, d.Aired, d.ReleaseDate)
 	meta.Year = atoi(d.Year)
 	if meta.Year == 0 && len(meta.PremiereDate) >= 4 {
@@ -179,6 +190,12 @@ func convert(d document) *Data {
 	add("imdb", d.IMDBID)
 	add("tvdb", d.TVDBID)
 	add("anidb", d.AniDBID)
+	add("musicbrainz", d.MusicBrainzAlbumID)
+	add("audiodb", d.AudioDBAlbumID)
+	add("discogs", d.DiscogsID)
+	if mbGroup := strings.TrimSpace(d.MusicBrainzReleaseGroupID); mbGroup != "" {
+		ids["musicbrainzReleaseGroup"] = mbGroup
+	}
 	if id := strings.TrimSpace(d.ID); strings.HasPrefix(id, "tt") {
 		add("imdb", id)
 	}
