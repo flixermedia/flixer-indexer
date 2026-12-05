@@ -122,12 +122,26 @@ type TranscodingSettings struct {
 	GPUDevices []string `json:"gpuDevices"`
 }
 
+// TrickplaySettings configures trickplay sprite sheet generation and hardware acceleration.
+type TrickplaySettings struct {
+	Enabled         bool     `json:"enabled"`
+	IntervalSeconds int      `json:"intervalSeconds"`
+	Width           int      `json:"width"`
+	Columns         int      `json:"columns"`
+	Rows            int      `json:"rows"`
+	JPEGQuality     int      `json:"jpegQuality"`
+	HardwareMode    string   `json:"hardwareMode"`
+	HWAccel         string   `json:"hwAccel"`
+	GPUDevices      []string `json:"gpuDevices"`
+}
+
 type Settings struct {
 	Providers   map[string]ProviderSetting `json:"providers"`
 	Concurrency map[string]int             `json:"concurrency"`
 	Language    string                     `json:"language,omitempty"`
 	Subtitles   *SubtitleSettings          `json:"subtitles,omitempty"`
 	Themes      *ThemeSettings             `json:"themes,omitempty"`
+	Trickplay   *TrickplaySettings         `json:"trickplay,omitempty"`
 	Transcoding *TranscodingSettings       `json:"transcoding,omitempty"`
 	Plugins     []PluginModule             `json:"plugins,omitempty"`
 }

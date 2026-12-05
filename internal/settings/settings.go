@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -173,8 +174,30 @@ func (r *Reloader) Reload(ctx context.Context) error {
 	}
 	r.Pipeline.SetSubtitles(subs, r.UA)
 	r.Pipeline.SetThemesEnabled(s.Themes != nil && s.Themes.Enabled)
-	if s.Transcoding != nil && r.Pipeline.Trickplay != nil {
-		r.Pipeline.Trickplay.SetTranscoding(s.Transcoding.HWAccel, s.Transcoding.GPUDevices)
+	if r.Pipeline.Trickplay != nil {
+		hwAccel := "none"
+		var gpuDevices []string
+		if s.Transcoding != nil {
+			hwAccel = s.Transcoding.HWAccel
+			gpuDevices = s.Transcoding.GPUDevices
+		}
+		if s.Trickplay != nil {
+			r.Pipeline.SetTrickplayEnabled(s.Trickplay.Enabled)
+			r.Pipeline.Trickplay.SetConfig(s.Trickplay.IntervalSeconds, s.Trickplay.Width, s.Trickplay.Columns, s.Trickplay.Rows, s.Trickplay.JPEGQuality)
+			switch strings.ToLower(strings.TrimSpace(s.Trickplay.HardwareMode)) {
+			case "cpu":
+				hwAccel = "none"
+				gpuDevices = nil
+			case "gpu":
+				if s.Trickplay.HWAccel != "" && s.Trickplay.HWAccel != "none" {
+					hwAccel = s.Trickplay.HWAccel
+				}
+				if s.Trickplay.GPUDevices != nil {
+					gpuDevices = s.Trickplay.GPUDevices
+				}
+			}
+		}
+		r.Pipeline.Trickplay.SetTranscoding(hwAccel, gpuDevices)
 	}
 	if r.Pool == nil {
 		return nil

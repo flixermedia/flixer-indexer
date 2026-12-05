@@ -32,17 +32,69 @@ type Prober interface {
 }
 
 type Generator struct {
-	Directory string
-	FFmpeg    string
-	Interval  int
-	Width     int
-	Prober    Prober
-	Runner    func(context.Context, string, []string, io.Writer) error
+	Directory   string
+	FFmpeg      string
+	Interval    int
+	Width       int
+	Columns     int
+	Rows        int
+	JPEGQuality int
+	Prober      Prober
+	Runner      func(context.Context, string, []string, io.Writer) error
 
 	mu         sync.RWMutex
 	hwAccel    string
 	gpuDevices []string
 	gpus       gpuScheduler
+}
+
+// SetConfig updates the dynamic trickplay dimensions, interval, and JPEG quality.
+func (g *Generator) SetConfig(interval, width, columns, rows, jpegQuality int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if interval > 0 {
+		g.Interval = interval
+	}
+	if width > 0 {
+		g.Width = width
+	}
+	if columns > 0 {
+		g.Columns = columns
+	}
+	if rows > 0 {
+		g.Rows = rows
+	}
+	if jpegQuality > 0 {
+		g.JPEGQuality = jpegQuality
+	}
+}
+
+func (g *Generator) dimensions() (interval, width, cols, rows, qscale int) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	interval = g.Interval
+	if interval <= 0 {
+		interval = 10
+	}
+	width = g.Width
+	if width <= 0 {
+		width = 320
+	}
+	cols = g.Columns
+	if cols <= 0 {
+		cols = Columns
+	}
+	rows = g.Rows
+	if rows <= 0 {
+		rows = Rows
+	}
+	q := g.JPEGQuality
+	if q <= 0 {
+		q = 85
+	}
+	// Map 20..100 quality to ffmpeg -q:v 27..2 (85 -> 5).
+	qscale = max(2, min(31, 30-(q*29)/100))
+	return interval, width, cols, rows, qscale
 }
 
 // SetTranscoding updates the hardware acceleration mode and allowed GPU device IDs from flixer's transcoding settings.
@@ -95,8 +147,24 @@ func (g *Generator) NeedsGeneration(task Task) (bool, error) {
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
+	if hasJellyfinTrickplay(task.Path) {
+		return false, nil
+	}
 	current, err := g.hasCurrentIndex(task, info)
 	return !current, err
+}
+
+func hasJellyfinTrickplay(videoPath string) bool {
+	ext := filepath.Ext(videoPath)
+	if ext == "" {
+		return false
+	}
+	dir := strings.TrimSuffix(videoPath, ext) + ".trickplay"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	return len(entries) > 0
 }
 
 func Key(rootID, relativePath string) string {
@@ -132,6 +200,9 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 		return fmt.Errorf("inspect source: %w", err)
 	}
 	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if hasJellyfinTrickplay(task.Path) {
 		return nil
 	}
 	modified := info.ModTime().UTC().Format(time.RFC3339)
@@ -185,15 +256,16 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	interval, width, cols, rows, qscale := g.dimensions()
 	hwAccel, allowedGPUs := g.transcodingConfig()
 	gpuDevice, releaseGPU := g.gpus.acquire(hwAccel, allowedGPUs)
-	args := ffmpegArgsWithHardware(task.Path, pattern, g.Interval, g.Width, hwAccel, gpuDevice)
+	args := ffmpegArgsWithConfig(task.Path, pattern, interval, width, cols, rows, qscale, hwAccel, gpuDevice)
 	runErr := g.runFFmpeg(runCtx, args, counter)
 	releaseGPU()
 	if runErr != nil && runCtx.Err() == nil && hwAccel != "" && hwAccel != "none" {
 		// Fall back to software decode if hardware decoding rejects an unusual stream profile.
 		counter = &frameCounter{sink: outputSink(ctx)}
-		runErr = g.runFFmpeg(runCtx, ffmpegArgs(task.Path, pattern, g.Interval, g.Width), counter)
+		runErr = g.runFFmpeg(runCtx, ffmpegArgsWithConfig(task.Path, pattern, interval, width, cols, rows, qscale, "none", ""), counter)
 	}
 	counter.flush()
 	if runErr != nil {
@@ -220,7 +292,7 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 		return errors.New("generated trickplay sheet is not a valid JPEG")
 	}
 	count := counter.count
-	maxCount := len(sheets) * Columns * Rows
+	maxCount := len(sheets) * cols * rows
 	if count <= 0 {
 		return nil
 	}
@@ -228,9 +300,9 @@ func (g *Generator) Generate(ctx context.Context, task Task) error {
 		count = maxCount
 	}
 	idx := Index{
-		Version: 1, IntervalMs: g.Interval * 1000,
-		ThumbWidth: g.Width, ThumbHeight: config.Height / Rows,
-		Columns: Columns, Rows: Rows, Count: count, Sheets: len(sheets),
+		Version: 1, IntervalMs: interval * 1000,
+		ThumbWidth: width, ThumbHeight: config.Height / rows,
+		Columns: cols, Rows: rows, Count: count, Sheets: len(sheets),
 		SourceSize: info.Size(), SourceModifiedAt: modified,
 	}
 	indexBytes, err := json.Marshal(idx)
@@ -283,7 +355,11 @@ func ffmpegArgs(input, output string, interval, width int) []string {
 }
 
 func ffmpegArgsWithHardware(input, output string, interval, width int, hwAccel, gpuDevice string) []string {
-	filter := fmt.Sprintf("fps=1/%d,scale=%d:-2,showinfo,tile=10x10", interval, width)
+	return ffmpegArgsWithConfig(input, output, interval, width, Columns, Rows, 5, hwAccel, gpuDevice)
+}
+
+func ffmpegArgsWithConfig(input, output string, interval, width, cols, rows, qscale int, hwAccel, gpuDevice string) []string {
+	filter := fmt.Sprintf("fps=1/%d,scale=%d:-2,showinfo,tile=%dx%d", interval, width, cols, rows)
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostats", "-nostdin", "-skip_frame", "nokey"}
 	switch hwAccel {
 	case "nvenc":
@@ -300,7 +376,7 @@ func ffmpegArgsWithHardware(input, output string, interval, width int, hwAccel, 
 	case "qsv":
 		args = append(args, "-hwaccel", "qsv")
 	}
-	args = append(args, "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", "5", "-threads", "1", "-start_number", "0", "-f", "image2", output)
+	args = append(args, "-i", input, "-map", "0:v:0", "-an", "-sn", "-vf", filter, "-q:v", strconv.Itoa(qscale), "-threads", "1", "-start_number", "0", "-f", "image2", output)
 	return args
 }
 

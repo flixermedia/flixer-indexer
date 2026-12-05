@@ -307,6 +307,9 @@ func (p *Pipeline) handleTrickplayScan(ctx context.Context, lib models.Library, 
 }
 
 func (p *Pipeline) handleTrickplay(ctx context.Context, t *asynq.Task) error {
+	if !p.IsTrickplayEnabled() {
+		return nil
+	}
 	if p.Trickplay == nil {
 		return fmt.Errorf("trickplay generator is unavailable: %w", asynq.SkipRetry)
 	}
@@ -866,7 +869,7 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 	if item.Type == models.ItemTrack {
 		p.queueLyrics(ctx, item, w.Hints, id)
 	}
-	if p.TrickplayEnabled && (item.Type == models.ItemMovie || item.Type == models.ItemEpisode || item.Type == models.ItemVideo) && item.RootID != "" && item.RelativePath != "" {
+	if p.IsTrickplayEnabled() && (item.Type == models.ItemMovie || item.Type == models.ItemEpisode || item.Type == models.ItemVideo) && item.RootID != "" && item.RelativePath != "" {
 		task := trickplay.Task{LibraryID: item.LibraryID, Path: item.Path, RootID: item.RootID, RelativePath: item.RelativePath}
 		if _, enqueueErr := p.Enqueue(ctx, config.QueueTrickplay, TypeTrickplay, task, 1); enqueueErr != nil {
 			p.logger(ctx).Warn("could not queue trickplay", "library", item.LibraryID, "error", enqueueErr)

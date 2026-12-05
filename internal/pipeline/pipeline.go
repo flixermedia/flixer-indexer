@@ -94,6 +94,7 @@ type Pipeline struct {
 	TaskLogs         *tasklog.Store
 	Trickplay        *trickplay.Generator
 	TrickplayEnabled bool
+	trickplayEnabled atomic.Bool
 	// SubtitleDir stores subtitles for videos whose media folder is read-only.
 	SubtitleDir string
 
@@ -167,7 +168,18 @@ func (p *Pipeline) SetLyricsEnabled(lrclibEnabled, unisonEnabled bool, userAgent
 
 func (p *Pipeline) SetTrickplay(enabled bool, directory, ffmpeg string, interval, width int) {
 	p.TrickplayEnabled = enabled
+	p.trickplayEnabled.Store(enabled)
 	p.Trickplay = &trickplay.Generator{Directory: directory, FFmpeg: ffmpeg, Interval: interval, Width: width, Prober: p.Probe}
+}
+
+// SetTrickplayEnabled toggles trickplay generation dynamically without restarting.
+func (p *Pipeline) SetTrickplayEnabled(enabled bool) {
+	p.trickplayEnabled.Store(enabled)
+}
+
+// IsTrickplayEnabled reports whether trickplay generation is currently enabled.
+func (p *Pipeline) IsTrickplayEnabled() bool {
+	return p.trickplayEnabled.Load()
 }
 
 // Registry returns the provider set currently in use, or nil before the first load.
