@@ -235,6 +235,29 @@ func (c *Client) ContributeAsync(kind string, res *providers.Result) {
 }
 
 func (c *Client) contributeItem(ctx context.Context, kind string, res *providers.Result) string {
+	var parentID string
+	if kind == "album" {
+		artistName := strings.TrimSpace(res.Meta.AlbumArtist)
+		if artistName == "" {
+			artistName = strings.TrimSpace(res.Meta.Artist)
+		}
+		if artistName != "" {
+			artistIDs := map[string]string{}
+			if mb := strings.TrimSpace(res.IDs["musicbrainz_artist"]); mb != "" {
+				artistIDs["musicbrainz"] = mb
+			}
+			if adb := strings.TrimSpace(res.IDs["audiodb_artist"]); adb != "" {
+				artistIDs["audiodb"] = adb
+			}
+			if len(artistIDs) > 0 {
+				parentID = c.contributeItem(ctx, "artist", &providers.Result{
+					Meta: models.Metadata{Title: artistName},
+					IDs:  artistIDs,
+				})
+			}
+		}
+	}
+
 	payload := map[string]any{
 		"instanceId":    c.instanceID,
 		"kind":          kind,
@@ -254,6 +277,9 @@ func (c *Client) contributeItem(ctx context.Context, kind string, res *providers
 		"discNumber":    res.Meta.DiscNumber,
 		"genres":        res.Meta.Genres,
 		"externalIds":   res.IDs,
+	}
+	if parentID != "" {
+		payload["parentId"] = parentID
 	}
 	if strings.TrimSpace(res.Meta.Collection) != "" {
 		payload["collection"] = map[string]string{"name": strings.TrimSpace(res.Meta.Collection)}
