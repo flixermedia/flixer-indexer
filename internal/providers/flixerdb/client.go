@@ -234,7 +234,26 @@ func (c *Client) ContributeAsync(kind string, res *providers.Result) {
 	}()
 }
 
+// ContributeEpisodeAsync sends episode metadata with parent series external IDs and season/episode numbers.
+func (c *Client) ContributeEpisodeAsync(res *providers.Result, seriesIDs map[string]string, season, episode int) {
+	if !c.CanContribute() || res == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		itemID := c.contributeItemWithParent(ctx, "episode", res, seriesIDs, season, episode)
+		if itemID != "" && len(res.Images) > 0 {
+			c.contributeImages(ctx, itemID, res.Images)
+		}
+	}()
+}
+
 func (c *Client) contributeItem(ctx context.Context, kind string, res *providers.Result) string {
+	return c.contributeItemWithParent(ctx, kind, res, nil, 0, 0)
+}
+
+func (c *Client) contributeItemWithParent(ctx context.Context, kind string, res *providers.Result, parentExternalIDs map[string]string, season, episode int) string {
 	var parentID string
 	if kind == "album" {
 		artistName := strings.TrimSpace(res.Meta.AlbumArtist)
@@ -280,6 +299,15 @@ func (c *Client) contributeItem(ctx context.Context, kind string, res *providers
 	}
 	if parentID != "" {
 		payload["parentId"] = parentID
+	}
+	if len(parentExternalIDs) > 0 {
+		payload["parentExternalIds"] = parentExternalIDs
+	}
+	if season > 0 {
+		payload["seasonNumber"] = season
+	}
+	if episode > 0 {
+		payload["episodeNumber"] = episode
 	}
 	if strings.TrimSpace(res.Meta.Collection) != "" {
 		payload["collection"] = map[string]string{"name": strings.TrimSpace(res.Meta.Collection)}

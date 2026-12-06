@@ -401,7 +401,7 @@ func (r *Registry) Episode(ctx context.Context, ids map[string]string, season, e
 			return nil, firstErr
 		}
 		if r.flixerdb != nil {
-			r.flixerdb.ContributeAsync("episode", merged)
+			r.flixerdb.ContributeEpisodeAsync(merged, ids, season, episode)
 		}
 		return merged, nil
 	})
