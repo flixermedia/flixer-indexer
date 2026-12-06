@@ -12,6 +12,11 @@ require (
 )
 
 require (
+	github.com/ebitengine/purego v0.10.1 // indirect
+	github.com/gen2brain/webp v0.6.4 // indirect
+)
+
+require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/flixermedia/flixer-logger v0.0.0
 	github.com/google/uuid v1.6.0 // indirect

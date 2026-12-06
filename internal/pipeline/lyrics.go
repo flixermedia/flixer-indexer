@@ -67,13 +67,26 @@ func (p *Pipeline) handleLyrics(ctx context.Context, t *asynq.Task) error {
 			storage = lib.ImageStorage
 		}
 	}
-	found, err := lyrics.EnsureInStorage(ctx, p.Lyrics, task.Path, p.LyricsDir, task.TrackID, storage, task.Query)
-	if err != nil {
-		p.logger(ctx).Warn("lyrics download failed", "path", task.Path, "error", err)
-		return err
+	var found bool
+	var err error
+	var cachedText string
+	if reg := p.Registry(); reg != nil {
+		if db := reg.FlixerDB(); db != nil {
+			if lrc, ok := db.LookupLyrics(ctx, task.Query.Title, task.Query.Artist, task.Query.Album, int(task.Query.Duration*1000)); ok {
+				cachedText = lrc
+				found = true
+			}
+		}
 	}
-	text := ""
-	if found {
+	if !found {
+		found, err = lyrics.EnsureInStorage(ctx, p.Lyrics, task.Path, p.LyricsDir, task.TrackID, storage, task.Query)
+		if err != nil {
+			p.logger(ctx).Warn("lyrics download failed", "path", task.Path, "error", err)
+			return err
+		}
+	}
+	text := cachedText
+	if found && text == "" {
 		for _, path := range []string{lyrics.Path(task.Path), lyrics.StorePath(p.LyricsDir, task.TrackID)} {
 			if path == "" {
 				continue
@@ -90,7 +103,14 @@ func (p *Pipeline) handleLyrics(ctx context.Context, t *asynq.Task) error {
 		if text == "" {
 			return fmt.Errorf("lyrics were reported available but no lyrics file could be read")
 		}
+		if reg := p.Registry(); reg != nil {
+			if db := reg.FlixerDB(); db != nil {
+				db.ContributeLyricsAsync(task.Query.Title, task.Query.Artist, task.Query.Album, int(task.Query.Duration*1000), text)
+			}
+		}
 		p.logger(ctx).Info("lyrics ready", "path", task.Path, "id", task.TrackID)
+	} else if found {
+		p.logger(ctx).Info("lyrics ready from flixer-database", "path", task.Path, "id", task.TrackID)
 	} else {
 		p.logger(ctx).Info("no synced lyrics found", "path", task.Path)
 	}

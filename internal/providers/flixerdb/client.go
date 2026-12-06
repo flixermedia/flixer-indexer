@@ -1,0 +1,761 @@
+package flixerdb
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/flixermedia/flixer-indexer/internal/models"
+	"github.com/flixermedia/flixer-indexer/internal/providers"
+	"github.com/gen2brain/webp"
+	_ "golang.org/x/image/webp"
+)
+
+const DefaultEndpointURL = "https://cloud.flixer.dev/api"
+
+// Client communicates with flixer-database for high-priority reads and async WebP q=75 contributions.
+type Client struct {
+	endpoint          string
+	entitlementsToken string
+	instanceID        string
+	userAgent         string
+	readEnabled       bool
+	contributeEnabled bool
+	readHTTP          *http.Client
+	writeHTTP         *http.Client
+}
+
+// New creates a Flixer Database client from settings. By default, contributing is enabled.
+func New(cfg *models.FlixerDatabaseSettings, userAgent string) *Client {
+	contribute := true
+	readEnabled := false
+	endpoint := DefaultEndpointURL
+	token := ""
+	instanceID := ""
+
+	if cfg != nil {
+		if cfg.ContributeEnabled != nil {
+			contribute = *cfg.ContributeEnabled
+		}
+		readEnabled = cfg.ReadEnabled
+		if strings.TrimSpace(cfg.EndpointURL) != "" {
+			endpoint = strings.TrimRight(strings.TrimSpace(cfg.EndpointURL), "/")
+		}
+		token = strings.TrimSpace(cfg.EntitlementsToken)
+		instanceID = strings.TrimSpace(cfg.InstanceID)
+	}
+
+	return &Client{
+		endpoint:          endpoint,
+		entitlementsToken: token,
+		instanceID:        instanceID,
+		userAgent:         userAgent,
+		readEnabled:       readEnabled,
+		contributeEnabled: contribute,
+		readHTTP:          &http.Client{Timeout: 1500 * time.Millisecond},
+		writeHTTP:         &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func (c *Client) CanRead() bool {
+	return c != nil && c.readEnabled && c.entitlementsToken != "" && c.endpoint != ""
+}
+
+func (c *Client) CanContribute() bool {
+	return c != nil && c.contributeEnabled && c.endpoint != ""
+}
+
+type dbItemResponse struct {
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind"`
+	Title         string            `json:"title"`
+	OriginalTitle string            `json:"originalTitle"`
+	SortTitle     string            `json:"sortTitle"`
+	Year          int               `json:"year"`
+	Overview      string            `json:"overview"`
+	Tagline       string            `json:"tagline"`
+	PremiereDate  string            `json:"premiereDate"`
+	ContentRating string            `json:"contentRating"`
+	Status        string            `json:"status"`
+	Language      string            `json:"language"`
+	Country       string            `json:"country"`
+	Runtime       int               `json:"runtime"`
+	Genres        []string          `json:"genres"`
+	ExternalIDs   map[string]string `json:"externalIds"`
+	Images        []struct {
+		Kind     string `json:"kind"`
+		Language string `json:"language"`
+		Width    int    `json:"width"`
+		Height   int    `json:"height"`
+		URL      string `json:"url"`
+	} `json:"images"`
+}
+
+// Lookup queries flixer-database first. Returns nil, nil on miss or error so callers fall back cleanly.
+func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*providers.Result, error) {
+	if !c.CanRead() {
+		return nil, nil
+	}
+	u, err := url.Parse(c.endpoint + "/v1/lookup")
+	if err != nil {
+		return nil, nil
+	}
+	params := u.Query()
+	params.Set("kind", kind)
+	if q.Title != "" {
+		params.Set("title", q.Title)
+	}
+	if q.Year > 0 {
+		params.Set("year", strconv.Itoa(q.Year))
+	}
+	for k, v := range q.IDs {
+		if v != "" {
+			params.Set(strings.ToLower(k), v)
+		}
+	}
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+
+	resp, err := c.readHTTP.Do(req)
+	if err != nil {
+		return nil, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+
+	var item dbItemResponse
+	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+		return nil, nil
+	}
+	res := &providers.Result{
+		IDs: item.ExternalIDs,
+		Meta: models.Metadata{
+			Title:         item.Title,
+			OriginalTitle: item.OriginalTitle,
+			SortTitle:     item.SortTitle,
+			Year:          item.Year,
+			Overview:      item.Overview,
+			Tagline:       item.Tagline,
+			PremiereDate:  item.PremiereDate,
+			ContentRating: item.ContentRating,
+			Status:        item.Status,
+			Language:      item.Language,
+			Country:       item.Country,
+			Runtime:       item.Runtime,
+			Genres:        item.Genres,
+		},
+	}
+	for _, img := range item.Images {
+		res.Images = append(res.Images, models.Image{
+			Type:     img.Kind,
+			URL:      img.URL,
+			Language: img.Language,
+			Width:    img.Width,
+			Height:   img.Height,
+			Provider: "flixer-database",
+		})
+	}
+	return res, nil
+}
+
+// ContributeAsync sends upstream metadata and WebP q=75 converted images in the background.
+func (c *Client) ContributeAsync(kind string, res *providers.Result) {
+	if !c.CanContribute() || res == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		itemID := c.contributeItem(ctx, kind, res)
+		if itemID != "" && len(res.Images) > 0 {
+			c.contributeImages(ctx, itemID, res.Images)
+		}
+		if len(res.Meta.Cast) > 0 || len(res.Meta.Crew) > 0 {
+			c.contributePeople(ctx, res.Meta.Cast, res.Meta.Crew)
+		}
+	}()
+}
+
+func (c *Client) contributeItem(ctx context.Context, kind string, res *providers.Result) string {
+	payload := map[string]any{
+		"instanceId":    c.instanceID,
+		"kind":          kind,
+		"title":         res.Meta.Title,
+		"originalTitle": res.Meta.OriginalTitle,
+		"sortTitle":     res.Meta.SortTitle,
+		"year":          res.Meta.Year,
+		"overview":      res.Meta.Overview,
+		"tagline":       res.Meta.Tagline,
+		"premiereDate":  res.Meta.PremiereDate,
+		"contentRating": res.Meta.ContentRating,
+		"status":        res.Meta.Status,
+		"language":      res.Meta.Language,
+		"country":       res.Meta.Country,
+		"runtime":       res.Meta.Runtime,
+		"genres":        res.Meta.Genres,
+		"externalIds":   res.IDs,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/v1/contribute/item", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.instanceID != "" {
+		req.Header.Set("X-Flixer-Instance-ID", c.instanceID)
+	}
+	resp, err := c.writeHTTP.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.ID
+}
+
+func (c *Client) contributeImages(ctx context.Context, itemID string, imgs []models.Image) {
+	selected := selectDiverseImages(imgs, 12)
+	for i, img := range selected {
+		if img.URL == "" || img.Provider == "flixer-database" {
+			continue
+		}
+		webpBytes, err := c.fetchAndConvertWebPQ75(ctx, img.URL)
+		if err != nil || len(webpBytes) == 0 {
+			continue
+		}
+		sum := sha256.Sum256(webpBytes)
+		hashHex := hex.EncodeToString(sum[:])
+
+		// Pre-check hash to skip redundant uploads
+		if c.isImageHashStored(ctx, hashHex) {
+			continue
+		}
+		c.uploadWebP(ctx, itemID, img, webpBytes, i == 0)
+	}
+}
+
+// ContributeImagesAsync resolves/creates an item by external IDs and uploads WebP q=75 images in the background.
+func (c *Client) ContributeImagesAsync(kind string, ids map[string]string, imgs []models.Image) {
+	if !c.CanContribute() || len(ids) == 0 || len(imgs) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		itemID := c.contributeItem(ctx, kind, &providers.Result{IDs: ids})
+		if itemID != "" {
+			c.contributeImages(ctx, itemID, imgs)
+		}
+	}()
+}
+
+// ContributeLocalItemAndImagesAsync uploads local metadata and local image files (converted to WebP q=75)
+// during library rescans even when upstream providers were skipped (e.g. NFO or already-cached files).
+func (c *Client) ContributeLocalItemAndImagesAsync(kind string, meta models.Metadata, ids map[string]string, localImgs []models.Image) {
+	if !c.CanContribute() || strings.TrimSpace(meta.Title) == "" || len(ids) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		itemID := c.contributeItem(ctx, kind, &providers.Result{IDs: ids, Meta: meta})
+		if len(meta.Cast) > 0 || len(meta.Crew) > 0 {
+			c.contributePeople(ctx, meta.Cast, meta.Crew)
+		}
+		if itemID == "" || len(localImgs) == 0 {
+			return
+		}
+		selected := selectDiverseImages(localImgs, 12)
+		for i, img := range selected {
+			if img.Path == "" {
+				continue
+			}
+			webpBytes, err := readFileAndConvertWebPQ75(img.Path)
+			if err != nil || len(webpBytes) == 0 {
+				continue
+			}
+			sum := sha256.Sum256(webpBytes)
+			hashHex := hex.EncodeToString(sum[:])
+			if c.isImageHashStored(ctx, hashHex) {
+				continue
+			}
+			c.uploadWebP(ctx, itemID, img, webpBytes, i == 0)
+		}
+	}()
+}
+
+// selectDiverseImages picks at least one image of each Type first (poster, backdrop, logo, etc.),
+// then fills remaining slots up to maxTotal so backdrops never crowd out logos or discs.
+func selectDiverseImages(imgs []models.Image, maxTotal int) []models.Image {
+	if len(imgs) <= maxTotal {
+		return imgs
+	}
+	seenType := map[string]bool{}
+	usedIdx := map[int]bool{}
+	out := make([]models.Image, 0, maxTotal)
+	for i, img := range imgs {
+		if !seenType[img.Type] {
+			seenType[img.Type] = true
+			usedIdx[i] = true
+			out = append(out, img)
+			if len(out) >= maxTotal {
+				return out
+			}
+		}
+	}
+	for i, img := range imgs {
+		if !usedIdx[i] {
+			out = append(out, img)
+			if len(out) >= maxTotal {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func readFileAndConvertWebPQ75(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 10*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := webp.Encode(&out, decoded, webp.Options{Quality: 75}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func (c *Client) fetchAndConvertWebPQ75(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	resp, err := c.writeHTTP.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := webp.Encode(&out, decoded, webp.Options{Quality: 75}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func (c *Client) isImageHashStored(ctx context.Context, hashHex string) bool {
+	payload, _ := json.Marshal(map[string][]string{"hashes": {hashHex}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/v1/contribute/image/check", bytes.NewReader(payload))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.instanceID != "" {
+		req.Header.Set("X-Flixer-Instance-ID", c.instanceID)
+	}
+	resp, err := c.writeHTTP.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Existing map[string]string `json:"existing"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_, exists := out.Existing[hashHex]
+	return exists
+}
+
+func (c *Client) uploadWebP(ctx context.Context, itemID string, img models.Image, data []byte, isPrimary bool) {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("itemId", itemID)
+	_ = mw.WriteField("kind", img.Type)
+	_ = mw.WriteField("language", img.Language)
+	_ = mw.WriteField("sourceUrl", img.URL)
+	if isPrimary {
+		_ = mw.WriteField("isPrimary", "true")
+	}
+	fw, err := mw.CreateFormFile("file", "image.webp")
+	if err != nil {
+		return
+	}
+	_, _ = fw.Write(data)
+	_ = mw.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/v1/contribute/image", &body)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if c.instanceID != "" {
+		req.Header.Set("X-Flixer-Instance-ID", c.instanceID)
+	}
+	resp, err := c.writeHTTP.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+// LookupLyrics checks flixer-database for cached synced or plain lyrics.
+func (c *Client) LookupLyrics(ctx context.Context, title, artist, album string, durationMs int) (string, bool) {
+	if !c.CanRead() || strings.TrimSpace(title) == "" {
+		return "", false
+	}
+	u, err := url.Parse(c.endpoint + "/v1/lyrics")
+	if err != nil {
+		return "", false
+	}
+	params := u.Query()
+	params.Set("title", title)
+	if artist != "" {
+		params.Set("artist", artist)
+	}
+	if album != "" {
+		params.Set("album", album)
+	}
+	if durationMs > 0 {
+		params.Set("durationMs", strconv.Itoa(durationMs))
+	}
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+	resp, err := c.readHTTP.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var out struct {
+		SyncedLRC string `json:"syncedLrc"`
+		PlainText string `json:"plainText"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(out.SyncedLRC) != "" {
+		return out.SyncedLRC, true
+	}
+	if strings.TrimSpace(out.PlainText) != "" {
+		return out.PlainText, true
+	}
+	return "", false
+}
+
+// ContributeLyricsAsync sends fetched track lyrics to flixer-database in the background.
+func (c *Client) ContributeLyricsAsync(title, artist, album string, durationMs int, text string) {
+	if !c.CanContribute() || strings.TrimSpace(title) == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		payload := map[string]any{
+			"instanceId": c.instanceID,
+			"kind":       "track",
+			"title":      title,
+			"extra": map[string]any{
+				"artist": artist,
+				"album":  album,
+			},
+			"lyrics": map[string]any{
+				"source":     "lrclib",
+				"syncedLrc":  text,
+				"durationMs": durationMs,
+			},
+		}
+		c.postJSON(ctx, "/v1/contribute/item", payload)
+	}()
+}
+
+// LookupSegments checks flixer-database for cached intro/outro/credits timings.
+func (c *Client) LookupSegments(ctx context.Context, kind string, providerIDs map[string]string) (map[string]models.IntroTimeRange, bool) {
+	if !c.CanRead() || len(providerIDs) == 0 {
+		return nil, false
+	}
+	u, err := url.Parse(c.endpoint + "/v1/segments")
+	if err != nil {
+		return nil, false
+	}
+	params := u.Query()
+	if kind != "" {
+		params.Set("kind", kind)
+	}
+	for k, v := range providerIDs {
+		if v != "" {
+			params.Set(strings.ToLower(k), v)
+		}
+	}
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+	resp, err := c.readHTTP.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var out struct {
+		Segments []struct {
+			SegmentType string `json:"segmentType"`
+			StartMs     int    `json:"startMs"`
+			EndMs       int    `json:"endMs"`
+		} `json:"segments"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || len(out.Segments) == 0 {
+		return nil, false
+	}
+	res := make(map[string]models.IntroTimeRange, len(out.Segments))
+	for _, seg := range out.Segments {
+		if seg.SegmentType != "" && seg.EndMs > seg.StartMs {
+			res[seg.SegmentType] = models.IntroTimeRange{StartMs: int64(seg.StartMs), EndMs: int64(seg.EndMs)}
+		}
+	}
+	return res, len(res) > 0
+}
+
+// ContributeSegmentsAsync sends fetched intro/credits segments to flixer-database in the background.
+func (c *Client) ContributeSegmentsAsync(kind string, providerIDs map[string]string, segments map[string]models.IntroTimeRange) {
+	if !c.CanContribute() || len(providerIDs) == 0 || len(segments) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var segList []map[string]any
+		for segType, rng := range segments {
+			if rng.EndMs <= rng.StartMs {
+				continue
+			}
+			segList = append(segList, map[string]any{
+				"segmentType": segType,
+				"startMs":     rng.StartMs,
+				"endMs":       rng.EndMs,
+				"source":      "theintrodb",
+			})
+		}
+		if len(segList) == 0 {
+			return
+		}
+		payload := map[string]any{
+			"instanceId":  c.instanceID,
+			"kind":        kind,
+			"externalIds": providerIDs,
+			"segments":    segList,
+		}
+		c.postJSON(ctx, "/v1/contribute/item", payload)
+	}()
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, payload any) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.instanceID != "" {
+		req.Header.Set("X-Flixer-Instance-ID", c.instanceID)
+	}
+	resp, err := c.writeHTTP.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+func (c *Client) contributePeople(ctx context.Context, cast, crew []models.Person) {
+	seen := map[string]bool{}
+	count := 0
+	for _, list := range [][]models.Person{cast, crew} {
+		for _, p := range list {
+			name := strings.TrimSpace(p.Name)
+			key := strings.ToLower(name)
+			if name == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			count++
+			if count > 15 {
+				return
+			}
+			res := &providers.Result{
+				IDs:  map[string]string{"person_name": key},
+				Meta: models.Metadata{Title: name},
+			}
+			personID := c.contributeItem(ctx, "person", res)
+			if personID == "" {
+				continue
+			}
+			var remoteURL, localPath string
+			for _, candidate := range []string{p.Image, p.FallbackImage} {
+				candidate = strings.TrimSpace(candidate)
+				if candidate == "" {
+					continue
+				}
+				if strings.HasPrefix(candidate, "http://") || strings.HasPrefix(candidate, "https://") {
+					if remoteURL == "" {
+						remoteURL = candidate
+					}
+				} else if localPath == "" {
+					localPath = candidate
+				}
+			}
+			if remoteURL != "" {
+				c.contributeImages(ctx, personID, []models.Image{{Type: "portrait", URL: remoteURL}})
+			} else if localPath != "" {
+				if webpBytes, err := readFileAndConvertWebPQ75(localPath); err == nil && len(webpBytes) > 0 {
+					sum := sha256.Sum256(webpBytes)
+					hashHex := hex.EncodeToString(sum[:])
+					if !c.isImageHashStored(ctx, hashHex) {
+						c.uploadWebP(ctx, personID, models.Image{Type: "portrait"}, webpBytes, true)
+					}
+				}
+			}
+		}
+	}
+}
+
+// LookupPerson checks flixer-database for a cached person biography and portrait.
+func (c *Client) LookupPerson(ctx context.Context, name string) (bio, description, source, urlStr, imageURL string, ok bool) {
+	if !c.CanRead() || strings.TrimSpace(name) == "" {
+		return "", "", "", "", "", false
+	}
+	u, err := url.Parse(c.endpoint + "/v1/lookup")
+	if err != nil {
+		return "", "", "", "", "", false
+	}
+	params := u.Query()
+	params.Set("kind", "person")
+	params.Set("title", strings.TrimSpace(name))
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", "", "", "", "", false
+	}
+	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+	resp, err := c.readHTTP.Do(req)
+	if err != nil {
+		return "", "", "", "", "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", "", "", false
+	}
+	var out struct {
+		Overview string         `json:"overview"`
+		Tagline  string         `json:"tagline"`
+		Extra    map[string]any `json:"extra"`
+		Images   []struct {
+			URL string `json:"url"`
+		} `json:"images"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", "", "", "", "", false
+	}
+	if strings.TrimSpace(out.Overview) == "" {
+		return "", "", "", "", "", false
+	}
+	src, _ := out.Extra["source"].(string)
+	uVal, _ := out.Extra["url"].(string)
+	img := ""
+	if len(out.Images) > 0 {
+		img = out.Images[0].URL
+	}
+	return out.Overview, out.Tagline, src, uVal, img, true
+}
+
+// ContributePersonBioAsync sends a fetched person biography and portrait to flixer-database.
+func (c *Client) ContributePersonBioAsync(name, description, biography, source, pageURL, imageURL string) {
+	if !c.CanContribute() || strings.TrimSpace(name) == "" || strings.TrimSpace(biography) == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		key := strings.ToLower(strings.TrimSpace(name))
+		res := &providers.Result{
+			IDs: map[string]string{"person_name": key},
+			Meta: models.Metadata{
+				Title:    strings.TrimSpace(name),
+				Tagline:  description,
+				Overview: biography,
+			},
+		}
+		personID := c.contributeItem(ctx, "person", res)
+		if personID != "" && strings.HasPrefix(imageURL, "http") {
+			c.contributeImages(ctx, personID, []models.Image{{Type: "portrait", URL: imageURL}})
+		}
+	}()
+}

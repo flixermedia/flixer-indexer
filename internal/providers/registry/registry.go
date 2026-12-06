@@ -18,6 +18,7 @@ import (
 	"github.com/flixermedia/flixer-indexer/internal/providers/audiodb"
 	"github.com/flixermedia/flixer-indexer/internal/providers/discogs"
 	"github.com/flixermedia/flixer-indexer/internal/providers/fanart"
+	"github.com/flixermedia/flixer-indexer/internal/providers/flixerdb"
 	"github.com/flixermedia/flixer-indexer/internal/providers/musicbrainz"
 	"github.com/flixermedia/flixer-indexer/internal/providers/omdb"
 	"github.com/flixermedia/flixer-indexer/internal/providers/tmdb"
@@ -38,6 +39,7 @@ type Registry struct {
 	album          []providers.AlbumProvider
 	images         []providers.ImageProvider
 	discogs        *discogs.Provider
+	flixerdb       *flixerdb.Client
 	stats          map[string]*httpx.Stats
 	language       string
 	cache          *providers.Cache
@@ -50,7 +52,12 @@ type capabilityProvider interface{ Supports(string) bool }
 // Build creates the providers enabled by settings, falling back to the
 // environment-supplied keys where flixer has none.
 func Build(settings models.Settings, envKeys map[string]string, userAgent, defaultLanguage string, extensions ...providers.Provider) *Registry {
-	r := &Registry{stats: map[string]*httpx.Stats{}, language: settings.Language, cache: providers.NewCache(30 * time.Minute)}
+	r := &Registry{
+		stats:    map[string]*httpx.Stats{},
+		language: settings.Language,
+		cache:    providers.NewCache(30 * time.Minute),
+		flixerdb: flixerdb.New(settings.FlixerDatabase, userAgent),
+	}
 	if r.language == "" {
 		r.language = defaultLanguage
 	}
@@ -209,6 +216,9 @@ func supports(provider providers.Provider, capability string) bool {
 // Language is the metadata language providers are asked for.
 func (r *Registry) Language() string { return r.language }
 
+// FlixerDB returns the configured Flixer Database client, if any.
+func (r *Registry) FlixerDB() *flixerdb.Client { return r.flixerdb }
+
 // Artist looks a music artist up on Discogs. It returns httpx.ErrNotFound when Discogs is not enabled.
 func (r *Registry) Artist(ctx context.Context, name string) (*discogs.Artist, error) {
 	if r.discogs == nil {
@@ -293,19 +303,36 @@ func (r *Registry) HasAlbum() bool  { return len(r.album) > 0 }
 func (r *Registry) Movie(ctx context.Context, q providers.Query) (*providers.Result, error) {
 	q = r.prepare(q)
 	return r.cached(ctx, "movie", q, func() (*providers.Result, error) {
-		return run(ctx, q, r.movie, func(p providers.MovieProvider, q providers.Query) (*providers.Result, error) {
+		if r.flixerdb != nil && r.flixerdb.CanRead() {
+			if hit, _ := r.flixerdb.Lookup(ctx, "movie", q); hit != nil {
+				return hit, nil
+			}
+		}
+		res, err := run(ctx, q, r.movie, func(p providers.MovieProvider, q providers.Query) (*providers.Result, error) {
 			return p.Movie(ctx, q)
 		})
+		if err == nil && res != nil && r.flixerdb != nil {
+			r.flixerdb.ContributeAsync("movie", res)
+		}
+		return res, err
 	})
 }
 
 func (r *Registry) Series(ctx context.Context, q providers.Query) (*providers.Result, error) {
 	q = r.prepare(q)
 	return r.cached(ctx, "series", q, func() (*providers.Result, error) {
+		if r.flixerdb != nil && r.flixerdb.CanRead() {
+			if hit, _ := r.flixerdb.Lookup(ctx, "series", q); hit != nil {
+				return hit, nil
+			}
+		}
 		res, err := run(ctx, q, r.series, func(p providers.SeriesProvider, q providers.Query) (*providers.Result, error) {
 			return p.Series(ctx, q)
 		})
 		if err != nil || len(r.anime) == 0 {
+			if err == nil && res != nil && r.flixerdb != nil {
+				r.flixerdb.ContributeAsync("series", res)
+			}
 			return res, err
 		}
 		if res == nil && !looksLikeAnimeIDs(q.IDs) {
@@ -353,6 +380,11 @@ func (r *Registry) Season(ctx context.Context, ids map[string]string, season int
 func (r *Registry) Episode(ctx context.Context, ids map[string]string, season, episode int) (*providers.Result, error) {
 	key := fmt.Sprintf("episode|%v|%d|%d", ids, season, episode)
 	return r.cached(ctx, key, providers.Query{}, func() (*providers.Result, error) {
+		if r.flixerdb != nil && r.flixerdb.CanRead() {
+			if hit, _ := r.flixerdb.Lookup(ctx, "episode", providers.Query{IDs: ids}); hit != nil {
+				return hit, nil
+			}
+		}
 		var merged *providers.Result
 		var firstErr error
 		for _, p := range r.episode {
@@ -368,6 +400,9 @@ func (r *Registry) Episode(ctx context.Context, ids map[string]string, season, e
 		if merged == nil {
 			return nil, firstErr
 		}
+		if r.flixerdb != nil {
+			r.flixerdb.ContributeAsync("episode", merged)
+		}
 		return merged, nil
 	})
 }
@@ -375,20 +410,37 @@ func (r *Registry) Episode(ctx context.Context, ids map[string]string, season, e
 func (r *Registry) Album(ctx context.Context, q providers.Query) (*providers.Result, error) {
 	q = r.prepare(q)
 	return r.cached(ctx, "album", q, func() (*providers.Result, error) {
-		return run(ctx, q, r.album, func(p providers.AlbumProvider, q providers.Query) (*providers.Result, error) {
+		if r.flixerdb != nil && r.flixerdb.CanRead() {
+			if hit, _ := r.flixerdb.Lookup(ctx, "album", q); hit != nil {
+				return hit, nil
+			}
+		}
+		res, err := run(ctx, q, r.album, func(p providers.AlbumProvider, q providers.Query) (*providers.Result, error) {
 			return p.Album(ctx, q)
 		})
+		if err == nil && res != nil && r.flixerdb != nil {
+			r.flixerdb.ContributeAsync("album", res)
+		}
+		return res, err
 	})
 }
 
 // Images asks the artwork providers for pictures of an identified item.
 func (r *Registry) Images(ctx context.Context, kind string, ids map[string]string, season *int) []models.Image {
+	if r.flixerdb != nil && r.flixerdb.CanRead() {
+		if hit, _ := r.flixerdb.Lookup(ctx, kind, providers.Query{IDs: ids}); hit != nil && len(hit.Images) > 0 {
+			return hit.Images
+		}
+	}
 	var out []models.Image
 	for _, p := range r.images {
 		list, err := p.Images(ctx, kind, ids, season)
 		if err == nil {
 			out = append(out, list...)
 		}
+	}
+	if len(out) > 0 && r.flixerdb != nil {
+		r.flixerdb.ContributeImagesAsync(kind, ids, out)
 	}
 	return out
 }

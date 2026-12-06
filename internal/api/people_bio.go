@@ -35,6 +35,21 @@ func (s *Server) personBio(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lookupBio(ctx context.Context, req personBioRequest) (*bios.Bio, error) {
+	if s.Pipeline != nil {
+		if reg := s.Pipeline.Registry(); reg != nil {
+			if db := reg.FlixerDB(); db != nil && db.CanRead() {
+				if biography, desc, src, pageURL, imgURL, ok := db.LookupPerson(ctx, req.Name); ok {
+					return &bios.Bio{
+						Description: desc,
+						Biography:   biography,
+						URL:         pageURL,
+						Source:      src,
+						ImageURL:    imgURL,
+					}, nil
+				}
+			}
+		}
+	}
 	var discogsErr error
 	if req.Kind == bios.KindArtist && s.Pipeline != nil {
 		if reg := s.Pipeline.Registry(); reg != nil {
@@ -44,7 +59,11 @@ func (s *Server) lookupBio(ctx context.Context, req personBioRequest) (*bios.Bio
 				if artist.RealName != "" && !strings.EqualFold(artist.RealName, artist.Name) {
 					description = artist.RealName
 				}
-				return &bios.Bio{Description: description, Biography: artist.Profile, URL: artist.URL, Source: "Discogs", ImageURL: artist.ImageURL}, nil
+				bio := &bios.Bio{Description: description, Biography: artist.Profile, URL: artist.URL, Source: "Discogs", ImageURL: artist.ImageURL}
+				if db := reg.FlixerDB(); db != nil {
+					db.ContributePersonBioAsync(req.Name, bio.Description, bio.Biography, bio.Source, bio.URL, bio.ImageURL)
+				}
+				return bio, nil
 			}
 			if !errors.Is(err, httpx.ErrNotFound) {
 				discogsErr = err
@@ -54,6 +73,13 @@ func (s *Server) lookupBio(ctx context.Context, req personBioRequest) (*bios.Bio
 	bio, err := s.Bios.Lookup(ctx, req.Name, req.Kind)
 	if err != nil && discogsErr != nil && errors.Is(err, httpx.ErrNotFound) {
 		return nil, discogsErr
+	}
+	if err == nil && bio != nil && s.Pipeline != nil {
+		if reg := s.Pipeline.Registry(); reg != nil {
+			if db := reg.FlixerDB(); db != nil {
+				db.ContributePersonBioAsync(req.Name, bio.Description, bio.Biography, bio.Source, bio.URL, bio.ImageURL)
+			}
+		}
 	}
 	return bio, err
 }

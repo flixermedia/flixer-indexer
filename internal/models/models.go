@@ -135,15 +135,24 @@ type TrickplaySettings struct {
 	GPUDevices      []string `json:"gpuDevices"`
 }
 
+type FlixerDatabaseSettings struct {
+	ContributeEnabled *bool  `json:"contributeEnabled,omitempty"`
+	ReadEnabled       bool   `json:"readEnabled"`
+	EndpointURL       string `json:"endpointUrl,omitempty"`
+	EntitlementsToken string `json:"entitlementsToken,omitempty"`
+	InstanceID        string `json:"instanceId,omitempty"`
+}
+
 type Settings struct {
-	Providers   map[string]ProviderSetting `json:"providers"`
-	Concurrency map[string]int             `json:"concurrency"`
-	Language    string                     `json:"language,omitempty"`
-	Subtitles   *SubtitleSettings          `json:"subtitles,omitempty"`
-	Themes      *ThemeSettings             `json:"themes,omitempty"`
-	Trickplay   *TrickplaySettings         `json:"trickplay,omitempty"`
-	Transcoding *TranscodingSettings       `json:"transcoding,omitempty"`
-	Plugins     []PluginModule             `json:"plugins,omitempty"`
+	Providers      map[string]ProviderSetting `json:"providers"`
+	Concurrency    map[string]int             `json:"concurrency"`
+	Language       string                     `json:"language,omitempty"`
+	Subtitles      *SubtitleSettings          `json:"subtitles,omitempty"`
+	Themes         *ThemeSettings             `json:"themes,omitempty"`
+	Trickplay      *TrickplaySettings         `json:"trickplay,omitempty"`
+	Transcoding    *TranscodingSettings       `json:"transcoding,omitempty"`
+	Plugins        []PluginModule             `json:"plugins,omitempty"`
+	FlixerDatabase *FlixerDatabaseSettings    `json:"flixerDatabase,omitempty"`
 }
 
 // PluginModule contains the enabled WASI entry points shared by Flixer at DATA_PATH/plugins/installed.

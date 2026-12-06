@@ -85,7 +85,18 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 	}
 	segments := map[string]models.IntroTimeRange{}
 	lookedUp := false
+	fromFlixerDB := false
 	if hasAddress(candidate.ProviderIDs) && (itemType == models.ItemMovie || candidate.Season != nil && candidate.Episode != nil) {
+		if reg := p.Registry(); reg != nil {
+			if db := reg.FlixerDB(); db != nil && db.CanRead() {
+				if hit, ok := db.LookupSegments(ctx, itemType, candidate.ProviderIDs); ok {
+					segments = hit
+					fromFlixerDB = true
+				}
+			}
+		}
+	}
+	if !fromFlixerDB && hasAddress(candidate.ProviderIDs) && (itemType == models.ItemMovie || candidate.Season != nil && candidate.Episode != nil) {
 		var primaryErr error
 		if p.introDBEnabled.Load() {
 			if p.IntroDB == nil {
@@ -168,6 +179,13 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 	}
 	if err := p.Client.UpsertIntroSegments(ctx, models.IntroSegmentUpdate{ItemID: candidate.ID, Segments: segments}); err != nil {
 		return err
+	}
+	if !fromFlixerDB && len(segments) > 0 {
+		if reg := p.Registry(); reg != nil {
+			if db := reg.FlixerDB(); db != nil {
+				db.ContributeSegmentsAsync(itemType, candidate.ProviderIDs, segments)
+			}
+		}
 	}
 	if len(segments) == 0 && lookedUp && p.TaskLocks != nil {
 		if err := p.TaskLocks.Set(ctx, missKey, "1", introMissTTL).Err(); err != nil {

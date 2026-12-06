@@ -589,6 +589,13 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 			w.Item.MatchEvidence = "nfo_provider_id"
 		}
 	}
+	if w.Item.Metadata.Title != "" && len(w.Item.ProviderIDs) > 0 {
+		if lib, libErr := p.Library(ctx, w.Item.LibraryID); libErr == nil {
+			if reg := p.providers(lib); reg != nil && reg.FlixerDB() != nil {
+				reg.FlixerDB().ContributeLocalItemAndImagesAsync(w.Item.Type, w.Item.Metadata, w.Item.ProviderIDs, nil)
+			}
+		}
+	}
 	if len(w.Jobs) > 0 && !hasJob(w, "images") {
 		_, err = p.Enqueue(ctx, config.QueueProbe, TypeProbe, w, maxRetry)
 		return err
@@ -778,6 +785,11 @@ func (p *Pipeline) handleImages(ctx context.Context, t *asynq.Task) error {
 	}
 
 	item.Images = local
+	if len(local) > 0 && item.Metadata.Title != "" && len(item.ProviderIDs) > 0 {
+		if reg := p.providers(lib); reg != nil && reg.FlixerDB() != nil {
+			reg.FlixerDB().ContributeLocalItemAndImagesAsync(item.Type, item.Metadata, item.ProviderIDs, local)
+		}
+	}
 	_, err = p.Enqueue(ctx, config.QueueProbe, TypeProbe, w, maxRetry)
 	return err
 }
