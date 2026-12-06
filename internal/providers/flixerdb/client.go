@@ -79,8 +79,19 @@ func (c *Client) CanContribute() bool {
 	return c != nil && c.contributeEnabled && c.endpoint != ""
 }
 
+type VideoContribution struct {
+	Kind       string `json:"kind"` // trailer | teaser | theme
+	YouTubeURL string `json:"youtubeUrl,omitempty"`
+	YouTubeID  string `json:"youtubeId,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Source     string `json:"source,omitempty"`
+	IsPrimary  bool   `json:"isPrimary,omitempty"`
+}
+
 type dbItemResponse struct {
 	ID            string            `json:"id"`
+	ShortID       string            `json:"shortId"`
+	Slug          string            `json:"slug"`
 	Kind          string            `json:"kind"`
 	Title         string            `json:"title"`
 	OriginalTitle string            `json:"originalTitle"`
@@ -94,9 +105,19 @@ type dbItemResponse struct {
 	Language      string            `json:"language"`
 	Country       string            `json:"country"`
 	Runtime       int               `json:"runtime"`
-	Genres        []string          `json:"genres"`
-	ExternalIDs   map[string]string `json:"externalIds"`
-	Images        []struct {
+	ParentID      string            `json:"parentId"`
+	SeasonNumber  int               `json:"seasonNumber"`
+	EpisodeNumber int               `json:"episodeNumber"`
+	TrackNumber   int               `json:"trackNumber"`
+	DiscNumber    int               `json:"discNumber"`
+	CollectionID  string            `json:"collectionId"`
+	Collection    *struct {
+		Name string `json:"name"`
+	} `json:"collection"`
+	Genres      []string          `json:"genres"`
+	ExternalIDs map[string]string `json:"externalIds"`
+	Videos      []VideoContribution `json:"videos"`
+	Images      []struct {
 		Kind     string `json:"kind"`
 		Language string `json:"language"`
 		Width    int    `json:"width"`
@@ -151,6 +172,16 @@ func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*p
 	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
 		return nil, nil
 	}
+	if item.ExternalIDs == nil {
+		item.ExternalIDs = map[string]string{}
+	}
+	if item.ShortID != "" {
+		item.ExternalIDs["flixer"] = item.ShortID
+	}
+	colName := ""
+	if item.Collection != nil {
+		colName = item.Collection.Name
+	}
 	res := &providers.Result{
 		IDs: item.ExternalIDs,
 		Meta: models.Metadata{
@@ -167,6 +198,9 @@ func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*p
 			Country:       item.Country,
 			Runtime:       item.Runtime,
 			Genres:        item.Genres,
+			Collection:    colName,
+			TrackNumber:   item.TrackNumber,
+			DiscNumber:    item.DiscNumber,
 		},
 	}
 	for _, img := range item.Images {
@@ -216,8 +250,13 @@ func (c *Client) contributeItem(ctx context.Context, kind string, res *providers
 		"language":      res.Meta.Language,
 		"country":       res.Meta.Country,
 		"runtime":       res.Meta.Runtime,
+		"trackNumber":   res.Meta.TrackNumber,
+		"discNumber":    res.Meta.DiscNumber,
 		"genres":        res.Meta.Genres,
 		"externalIds":   res.IDs,
+	}
+	if strings.TrimSpace(res.Meta.Collection) != "" {
+		payload["collection"] = map[string]string{"name": strings.TrimSpace(res.Meta.Collection)}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -756,6 +795,41 @@ func (c *Client) ContributePersonBioAsync(name, description, biography, source, 
 		personID := c.contributeItem(ctx, "person", res)
 		if personID != "" && strings.HasPrefix(imageURL, "http") {
 			c.contributeImages(ctx, personID, []models.Image{{Type: "portrait", URL: imageURL}})
+		}
+	}()
+}
+
+// ContributeVideosAsync sends YouTube trailer/teaser/theme links for a media item to flixer-database.
+func (c *Client) ContributeVideosAsync(kind string, providerIDs map[string]string, title string, year int, videos []VideoContribution) {
+	if !c.CanContribute() || len(providerIDs) == 0 || len(videos) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		payload := map[string]any{
+			"instanceId":  c.instanceID,
+			"kind":        kind,
+			"title":       title,
+			"year":        year,
+			"externalIds": providerIDs,
+			"videos":      videos,
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/v1/contribute/item", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if c.instanceID != "" {
+			req.Header.Set("X-Flixer-Instance-ID", c.instanceID)
+		}
+		resp, err := c.writeHTTP.Do(req)
+		if err == nil {
+			resp.Body.Close()
 		}
 	}()
 }
