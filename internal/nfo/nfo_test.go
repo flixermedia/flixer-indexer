@@ -65,6 +65,7 @@ func TestParseAlbum(t *testing.T) {
   <artist>ABBA</artist>
   <albumartist>ABBA</albumartist>
   <musicbrainzalbumid>5fe0dbc4-6da4-43d4-80e6-09a4e204b31b</musicbrainzalbumid>
+  <musicbrainzalbumartistid>89ad4ac3-39f7-470e-963a-56509c546377</musicbrainzalbumartistid>
   <musicbrainzreleasegroupid>76bb9f69-b5c1-31be-9bbf-b4b3d98988b0</musicbrainzreleasegroupid>
   <audiodbalbumid>2109873</audiodbalbumid>
   <discogsid>618301</discogsid>
@@ -76,6 +77,7 @@ func TestParseAlbum(t *testing.T) {
 		t.Errorf("artists = %+v", data.Metadata)
 	}
 	if data.IDs["musicbrainz"] != "5fe0dbc4-6da4-43d4-80e6-09a4e204b31b" ||
+		data.IDs["musicbrainzAlbumArtist"] != "89ad4ac3-39f7-470e-963a-56509c546377" ||
 		data.IDs["musicbrainzReleaseGroup"] != "76bb9f69-b5c1-31be-9bbf-b4b3d98988b0" ||
 		data.IDs["audiodb"] != "2109873" ||
 		data.IDs["discogs"] != "618301" {
@@ -83,6 +85,24 @@ func TestParseAlbum(t *testing.T) {
 	}
 	if !data.Complete() {
 		t.Error("expected album NFO to be complete")
+	}
+
+	noReview, err := Parse([]byte(`<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<album>
+  <review />
+  <outline />
+  <title>Classic</title>
+  <year>1971</year>
+  <genre>Soul</genre>
+  <artist>Michael Jackson</artist>
+  <albumartist>Michael Jackson</albumartist>
+  <musicbrainzalbumid>0fb0c90e-1d03-415d-aaed-10f3bb2c235e</musicbrainzalbumid>
+</album>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !noReview.Complete() {
+		t.Error("expected album NFO without review/outline to be complete")
 	}
 }
 

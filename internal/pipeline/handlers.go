@@ -83,6 +83,8 @@ func (p *Pipeline) handleScan(ctx context.Context, t *asynq.Task) error {
 		}
 		w.Force = req.Force
 		w.Jobs = req.Jobs
+		w.DisableProviderLookups = req.DisableProviderLookups
+		w.RequireCompleteMatch = req.RequireCompleteMatch
 		w.Untracked = (len(req.Jobs) > 0 || !fullLibraryScan) && !req.TrackProgress
 		w.ScanID = scanID
 		queued, err := p.Enqueue(ctx, config.QueueIdentify, TypeIdentify, w, maxRetry)
@@ -345,6 +347,9 @@ func (p *Pipeline) handleRefresh(ctx context.Context, t *asynq.Task) error {
 		// A container refresh re-indexes every item beneath it.
 		err := scanner.ScanBranch(ctx, lib, req.Path, func(w models.Work) error {
 			w.Force, w.Untracked, w.Priority = true, true, req.Priority
+			if req.EpisodeOrder != "" {
+				w.Hints.EpisodeOrder = req.EpisodeOrder
+			}
 			if w.Item.Type == req.ItemType && filepath.Clean(w.Item.Path) == filepath.Clean(req.Path) {
 				w.Item.ProviderIDs = providers.MergeIDs(req.ProviderIDs, w.Item.ProviderIDs)
 			}
@@ -571,7 +576,7 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 		return err
 	}
 	// A complete NFO skips metadata lookups, but episodes still need a provider-supplied still when no local thumb exists.
-	if len(w.Jobs) == 0 || hasJob(w, "images", "descriptions") {
+	if !w.DisableProviderLookups && (len(w.Jobs) == 0 || hasJob(w, "images", "descriptions")) {
 		if !(w.NFOComplete && !w.Force) || len(w.Item.ProviderIDs) == 0 || hasProviderLookupNeed(w) || (w.NFOComplete && needsPersonPhotoLookup(w.Item)) {
 			lib, err := p.Library(ctx, w.Item.LibraryID)
 			if err != nil {
@@ -587,13 +592,6 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 		} else if w.Item.MatchConfidence == "" && len(w.Item.ProviderIDs) > 0 {
 			w.Item.MatchConfidence = models.MatchConfidenceHigh
 			w.Item.MatchEvidence = "nfo_provider_id"
-		}
-	}
-	if w.Item.Metadata.Title != "" && len(w.Item.ProviderIDs) > 0 {
-		if lib, libErr := p.Library(ctx, w.Item.LibraryID); libErr == nil {
-			if reg := p.providers(lib); reg != nil && reg.FlixerDB() != nil {
-				reg.FlixerDB().ContributeLocalItemAndImagesAsync(w.Item.Type, w.Item.Metadata, w.Item.ProviderIDs, nil)
-			}
 		}
 	}
 	if len(w.Jobs) > 0 && !hasJob(w, "images") {
@@ -663,7 +661,7 @@ func (p *Pipeline) lookup(ctx context.Context, reg *registry.Registry, w *models
 		if item.Type == models.ItemSeason {
 			res, err = reg.Season(ctx, ids, *item.SeasonNumber)
 		} else if item.EpisodeNumber != nil {
-			res, err = reg.Episode(ctx, ids, *item.SeasonNumber, *item.EpisodeNumber)
+			res, err = reg.EpisodeByOrder(ctx, ids, w.Hints.EpisodeOrder, *item.SeasonNumber, *item.EpisodeNumber)
 		}
 	default:
 		return nil
@@ -713,7 +711,7 @@ func (p *Pipeline) seriesIDs(ctx context.Context, reg *registry.Registry, h mode
 
 var imageQuota = map[string]int{
 	models.ImagePoster: 1, models.ImageBackdrop: 3, models.ImageLogo: 1,
-	models.ImageBanner: 1, models.ImageThumb: 1, models.ImageDisc: 1,
+	models.ImageBanner: 1, models.ImageThumb: 1, models.ImageDisc: 1, models.ImageBack: 1,
 }
 
 // handleImages downloads remote artwork for the types local files lack.
@@ -744,14 +742,16 @@ func (p *Pipeline) handleImages(ctx context.Context, t *asynq.Task) error {
 		}
 	}
 
-	if reg := p.providers(lib); reg != nil {
-		ids, season := item.ProviderIDs, (*int)(nil)
-		switch item.Type {
-		case models.ItemSeason:
-			ids, season = w.Hints.SeriesIDs, item.SeasonNumber
-			fallthrough
-		case models.ItemMovie, models.ItemSeries, models.ItemAlbum:
-			candidates = append(candidates, reg.Images(ctx, item.Type, ids, season)...)
+	if !w.DisableProviderLookups {
+		if reg := p.providers(lib); reg != nil {
+			ids, season := item.ProviderIDs, (*int)(nil)
+			switch item.Type {
+			case models.ItemSeason:
+				ids, season = w.Hints.SeriesIDs, item.SeasonNumber
+				fallthrough
+			case models.ItemMovie, models.ItemSeries, models.ItemAlbum:
+				candidates = append(candidates, reg.Images(ctx, item.Type, ids, season)...)
+			}
 		}
 	}
 
@@ -785,7 +785,7 @@ func (p *Pipeline) handleImages(ctx context.Context, t *asynq.Task) error {
 	}
 
 	item.Images = local
-	if len(local) > 0 && item.Metadata.Title != "" && len(item.ProviderIDs) > 0 {
+	if len(local) > 0 && item.Metadata.Title != "" {
 		if reg := p.providers(lib); reg != nil && reg.FlixerDB() != nil {
 			reg.FlixerDB().ContributeLocalItemAndImagesAsync(item.Type, item.Metadata, item.ProviderIDs, local)
 		}
@@ -864,6 +864,13 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 		return err
 	}
 	finalize(&w, p.folderRoot(lib, item.Path))
+	if w.RequireCompleteMatch && !isWorkCompleteForLibrary(w) {
+		p.logger(ctx).Info("skipping incomplete item (requireCompleteMatch)", "path", item.Path, "type", item.Type)
+		if !w.Untracked {
+			return p.Progress.Done(ctx, item.LibraryID, w.ScanID, progressItemID(item.Type, item.Path))
+		}
+		return nil
+	}
 	item.UpdateFields = w.Jobs
 	id, err := p.Client.UpsertItem(ctx, *item)
 	if err != nil {
@@ -872,8 +879,11 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 		}
 		return err
 	}
-	if hasJob(w, "lyrics") && item.Type == models.ItemTrack && id != "" {
+	if hasJob(w, "lyrics") && item.Type == models.ItemTrack && id != "" && !w.DisableProviderLookups {
 		p.queueLyrics(ctx, item, w.Hints, id)
+	}
+	if item.Type == models.ItemTrack && !w.DisableProviderLookups {
+		p.contributeTrack(ctx, item, w.Hints)
 	}
 	if len(w.Jobs) > 0 {
 		if !w.Untracked {
@@ -881,8 +891,9 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 		}
 		return nil
 	}
-	if item.Type == models.ItemTrack {
+	if item.Type == models.ItemTrack && !w.DisableProviderLookups {
 		p.queueLyrics(ctx, item, w.Hints, id)
+		p.contributeTrack(ctx, item, w.Hints)
 	}
 	if p.IsTrickplayEnabled() && (item.Type == models.ItemMovie || item.Type == models.ItemEpisode || item.Type == models.ItemVideo) && item.RootID != "" && item.RelativePath != "" {
 		task := trickplay.Task{LibraryID: item.LibraryID, Path: item.Path, RootID: item.RootID, RelativePath: item.RelativePath}
@@ -981,4 +992,58 @@ func firstNonZero(values ...int) int {
 		}
 	}
 	return 0
+}
+
+func isWorkCompleteForLibrary(w models.Work) bool {
+	item := w.Item
+	m := item.Metadata
+	if strings.TrimSpace(m.Title) == "" {
+		return false
+	}
+	switch item.Type {
+	case models.ItemMovie, models.ItemSeries:
+		if m.Year > 0 && strings.TrimSpace(m.Overview) != "" && len(m.Genres) > 0 {
+			return true
+		}
+		return (item.MatchConfidence == models.MatchConfidenceHigh || item.MatchConfidence == models.MatchConfidenceMedium) && len(item.ProviderIDs) > 0
+	case models.ItemEpisode:
+		return item.SeasonNumber != nil && item.EpisodeNumber != nil
+	case models.ItemSeason:
+		return item.SeasonNumber != nil
+	case models.ItemAlbum:
+		hasArtist := strings.TrimSpace(m.Artist) != "" || strings.TrimSpace(m.AlbumArtist) != ""
+		return m.Year > 0 && len(m.Genres) > 0 && hasArtist
+	case models.ItemTrack:
+		hasArtist := strings.TrimSpace(m.Artist) != "" || strings.TrimSpace(m.AlbumArtist) != ""
+		return hasArtist || strings.TrimSpace(w.Hints.Album) != ""
+	default:
+		return true
+	}
+}
+
+func (p *Pipeline) contributeTrack(ctx context.Context, item *models.Item, h models.Hints) {
+	lib, err := p.Library(ctx, item.LibraryID)
+	if err != nil {
+		return
+	}
+	reg := p.providers(lib)
+	if reg == nil || reg.FlixerDB() == nil || !reg.FlixerDB().CanContribute() {
+		return
+	}
+	m := item.Metadata
+	title := firstNonEmpty(m.Title, h.Title)
+	artist := firstNonEmpty(m.AlbumArtist, m.Artist, h.Artist)
+	album := firstNonEmpty(m.Album, h.Album)
+	if title == "" || album == "" {
+		return
+	}
+	albumRes, err := reg.Album(ctx, providers.Query{Title: album, Artist: artist, Year: m.Year})
+	if err != nil || albumRes == nil || len(albumRes.IDs) == 0 {
+		return
+	}
+	durationMs := 0
+	if item.Technical != nil && item.Technical.Duration > 0 {
+		durationMs = int(item.Technical.Duration * 1000)
+	}
+	reg.FlixerDB().ContributeTrackAsync(title, artist, album, albumRes.IDs, m.TrackNumber, m.DiscNumber, durationMs)
 }

@@ -89,7 +89,7 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 	if hasAddress(candidate.ProviderIDs) && (itemType == models.ItemMovie || candidate.Season != nil && candidate.Episode != nil) {
 		if reg := p.Registry(); reg != nil {
 			if db := reg.FlixerDB(); db != nil && db.CanRead() {
-				if hit, ok := db.LookupSegments(ctx, itemType, candidate.ProviderIDs); ok {
+				if hit, ok := db.LookupSegments(ctx, itemType, candidate.ProviderIDs, candidate.Season, candidate.Episode); ok {
 					segments = hit
 					fromFlixerDB = true
 				}
@@ -183,7 +183,7 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 	if !fromFlixerDB && len(segments) > 0 {
 		if reg := p.Registry(); reg != nil {
 			if db := reg.FlixerDB(); db != nil {
-				db.ContributeSegmentsAsync(itemType, candidate.ProviderIDs, segments)
+				db.ContributeSegmentsAsync(itemType, candidate.ProviderIDs, candidate.Season, candidate.Episode, segments)
 			}
 		}
 	}

@@ -33,7 +33,7 @@ func assessMatch(work models.Work, explicitIDs map[string]string, result *provid
 		}
 		return models.MatchConfidenceUnidentified, "no_provider_match"
 	}
-	if result == nil || len(result.IDs) == 0 {
+	if result == nil {
 		if len(item.ProviderIDs) == 0 {
 			return models.MatchConfidenceUnidentified, "no_provider_match"
 		}
@@ -47,6 +47,12 @@ func assessMatch(work models.Work, explicitIDs map[string]string, result *provid
 			(item.Type == models.ItemSeason || item.EpisodeNumber != nil) {
 			return models.MatchConfidenceHigh, "series_episode_coordinates"
 		}
+	}
+	if len(result.IDs) == 0 {
+		if len(item.ProviderIDs) == 0 {
+			return models.MatchConfidenceUnidentified, "no_provider_match"
+		}
+		return models.MatchConfidenceLow, "provider_id_unconfirmed"
 	}
 
 	actualTitle := result.Meta.Title

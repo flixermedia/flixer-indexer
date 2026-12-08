@@ -22,9 +22,11 @@ type Data struct {
 	IDs      map[string]string
 	Season   *int
 	Episode  *int
+	IsAlbum  bool
 }
 
 type document struct {
+	XMLName       xml.Name `xml:""`
 	Title         string   `xml:"title"`
 	OriginalTitle string   `xml:"originaltitle"`
 	SortTitle     string   `xml:"sorttitle"`
@@ -63,7 +65,8 @@ type document struct {
 	IMDBID                   string `xml:"imdbid"`
 	TVDBID                   string `xml:"tvdbid"`
 	AniDBID                  string `xml:"anidbid"`
-	MusicBrainzAlbumID       string `xml:"musicbrainzalbumid"`
+	MusicBrainzAlbumID        string `xml:"musicbrainzalbumid"`
+	MusicBrainzAlbumArtistID  string `xml:"musicbrainzalbumartistid"`
 	MusicBrainzReleaseGroupID string `xml:"musicbrainzreleasegroupid"`
 	AudioDBAlbumID           string `xml:"audiodbalbumid"`
 	DiscogsID                string `xml:"discogsid"`
@@ -196,11 +199,18 @@ func convert(d document) *Data {
 	if mbGroup := strings.TrimSpace(d.MusicBrainzReleaseGroupID); mbGroup != "" {
 		ids["musicbrainzReleaseGroup"] = mbGroup
 	}
+	if mbArtist := strings.TrimSpace(d.MusicBrainzAlbumArtistID); mbArtist != "" {
+		ids["musicbrainzAlbumArtist"] = mbArtist
+	}
 	if id := strings.TrimSpace(d.ID); strings.HasPrefix(id, "tt") {
 		add("imdb", id)
 	}
 
-	data := &Data{Metadata: meta, IDs: ids}
+	data := &Data{
+		Metadata: meta,
+		IDs:      ids,
+		IsAlbum:  strings.EqualFold(d.XMLName.Local, "album"),
+	}
 	if d.Season != "" {
 		n := atoi(d.Season)
 		data.Season = &n
@@ -213,9 +223,12 @@ func convert(d document) *Data {
 }
 
 // Complete reports whether the NFO already carries enough that asking remote
-// providers is unnecessary.
+// providers is unnecessary. Album NFOs do not require a review/outline.
 func (d *Data) Complete() bool {
 	m := d.Metadata
+	if d.IsAlbum {
+		return m.Title != "" && m.Year > 0 && len(m.Genres) > 0 && (m.Artist != "" || m.AlbumArtist != "")
+	}
 	return m.Title != "" && m.Overview != "" && m.Year > 0 && len(m.Genres) > 0
 }
 

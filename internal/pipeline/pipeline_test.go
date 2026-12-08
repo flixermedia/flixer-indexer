@@ -519,6 +519,12 @@ func TestAssessMatchUsesEvidenceAcrossMediaTypes(t *testing.T) {
 			confidence: models.MatchConfidenceHigh, evidence: "series_episode_coordinates",
 		},
 		{
+			name:       "season resolved from series coordinates without season id",
+			work:       models.Work{Item: models.Item{Type: models.ItemSeason, SeasonNumber: &season, ProviderIDs: map[string]string{"tmdb": "77814", "tvdb": "697615"}}, Hints: models.Hints{SeriesIDs: map[string]string{"tmdb": "66788"}}},
+			result:     &providers.Result{IDs: map[string]string{}, Meta: models.Metadata{Title: "Season 1"}},
+			confidence: models.MatchConfidenceHigh, evidence: "series_episode_coordinates",
+		},
+		{
 			name:       "album and artist match",
 			work:       models.Work{Item: models.Item{Type: models.ItemAlbum}, Hints: models.Hints{Album: "Discovery", Artist: "Daft Punk"}},
 			result:     &providers.Result{IDs: map[string]string{"musicbrainz": "release"}, Meta: models.Metadata{Album: "Discovery", Artist: "Daft Punk"}},

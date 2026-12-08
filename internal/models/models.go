@@ -44,6 +44,7 @@ const (
 	ImageBanner   = "banner"
 	ImageThumb    = "thumb"
 	ImageDisc     = "disc"
+	ImageBack     = "back"
 )
 
 // Folder is one folder of a library. AbsolutePath is where the folder lives
@@ -138,6 +139,7 @@ type TrickplaySettings struct {
 type FlixerDatabaseSettings struct {
 	ContributeEnabled *bool  `json:"contributeEnabled,omitempty"`
 	ReadEnabled       bool   `json:"readEnabled"`
+	RequireComplete   *bool  `json:"requireComplete,omitempty"`
 	EndpointURL       string `json:"endpointUrl,omitempty"`
 	EntitlementsToken string `json:"entitlementsToken,omitempty"`
 	InstanceID        string `json:"instanceId,omitempty"`
@@ -302,11 +304,12 @@ type Item struct {
 type Hints struct {
 	Title       string            `json:"title,omitempty"`
 	Year        int               `json:"year,omitempty"`
-	SeriesTitle string            `json:"seriesTitle,omitempty"`
-	SeriesYear  int               `json:"seriesYear,omitempty"`
-	SeriesPath  string            `json:"seriesPath,omitempty"`
-	SeriesIDs   map[string]string `json:"seriesIds,omitempty"`
-	Artist      string            `json:"artist,omitempty"`
+	SeriesTitle  string            `json:"seriesTitle,omitempty"`
+	SeriesYear   int               `json:"seriesYear,omitempty"`
+	SeriesPath   string            `json:"seriesPath,omitempty"`
+	SeriesIDs    map[string]string `json:"seriesIds,omitempty"`
+	EpisodeOrder string            `json:"episodeOrder,omitempty"`
+	Artist       string            `json:"artist,omitempty"`
 	Album       string            `json:"album,omitempty"`
 }
 
@@ -324,18 +327,24 @@ type Work struct {
 	ManualMatch bool `json:"manualMatch,omitempty"`
 	// Untracked work (single-item refreshes) does not count toward scan progress.
 	Untracked bool `json:"untracked,omitempty"`
+	// DisableProviderLookups skips external metadata, image, and lyrics provider lookups.
+	DisableProviderLookups bool `json:"disableProviderLookups,omitempty"`
+	// RequireCompleteMatch skips adding items to Flixer unless they have complete metadata.
+	RequireCompleteMatch bool `json:"requireCompleteMatch,omitempty"`
 	// ScanID associates work with the scan that queued it.
 	ScanID string `json:"scanId,omitempty"`
 }
 
 // ScanRequest starts a scan of a library, optionally limited to filesystem paths.
 type ScanRequest struct {
-	LibraryID     string   `json:"libraryId"`
-	Paths         []string `json:"paths,omitempty"`
-	Force         bool     `json:"force,omitempty"`
-	TrickplayOnly bool     `json:"trickplayOnly,omitempty"`
-	TrackProgress bool     `json:"trackProgress,omitempty"`
-	Jobs          []string `json:"jobs,omitempty"`
+	LibraryID              string   `json:"libraryId"`
+	Paths                  []string `json:"paths,omitempty"`
+	Force                  bool     `json:"force,omitempty"`
+	TrickplayOnly          bool     `json:"trickplayOnly,omitempty"`
+	TrackProgress          bool     `json:"trackProgress,omitempty"`
+	DisableProviderLookups bool     `json:"disableProviderLookups,omitempty"`
+	RequireCompleteMatch   bool     `json:"requireCompleteMatch,omitempty"`
+	Jobs                   []string `json:"jobs,omitempty"`
 }
 
 // PathRemoval identifies an indexed filesystem path to remove; recursive removes a directory subtree.
@@ -358,6 +367,7 @@ type RefreshRequest struct {
 	ItemType          string            `json:"itemType"`
 	ProviderIDs       map[string]string `json:"providerIds,omitempty"`
 	SeriesProviderIDs map[string]string `json:"seriesProviderIds,omitempty"`
+	EpisodeOrder      string            `json:"episodeOrder,omitempty"`
 	Priority          bool              `json:"priority,omitempty"`
 }
 

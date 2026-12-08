@@ -51,6 +51,7 @@ var typeNames = map[string]string{
 	"banner": models.ImageBanner,
 	"thumb":  models.ImageThumb, "landscape": models.ImageThumb,
 	"disc": models.ImageDisc, "cdart": models.ImageDisc,
+	"back": models.ImageBack, "rear": models.ImageBack, "backcover": models.ImageBack, "back_cover": models.ImageBack, "back-cover": models.ImageBack,
 }
 
 // classify maps a base name such as "fanart2" to an image type.

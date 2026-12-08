@@ -377,18 +377,36 @@ func (r *Registry) Season(ctx context.Context, ids map[string]string, season int
 	return nil, nil
 }
 
+type episodeOrderProvider interface {
+	EpisodeByOrder(ctx context.Context, ids map[string]string, order string, season, episode int, language string) (*providers.Result, error)
+}
+
 func (r *Registry) Episode(ctx context.Context, ids map[string]string, season, episode int) (*providers.Result, error) {
-	key := fmt.Sprintf("episode|%v|%d|%d", ids, season, episode)
+	return r.EpisodeByOrder(ctx, ids, "aired", season, episode)
+}
+
+func (r *Registry) EpisodeByOrder(ctx context.Context, ids map[string]string, order string, season, episode int) (*providers.Result, error) {
+	order = strings.ToLower(strings.TrimSpace(order))
+	if order == "" {
+		order = "aired"
+	}
+	key := fmt.Sprintf("episode|%s|%v|%d|%d", order, ids, season, episode)
 	return r.cached(ctx, key, providers.Query{}, func() (*providers.Result, error) {
 		if r.flixerdb != nil && r.flixerdb.CanRead() {
-			if hit, _ := r.flixerdb.Lookup(ctx, "episode", providers.Query{IDs: ids}); hit != nil {
+			if hit, _ := r.flixerdb.LookupEpisode(ctx, ids, order, season, episode); hit != nil {
 				return hit, nil
 			}
 		}
 		var merged *providers.Result
 		var firstErr error
 		for _, p := range r.episode {
-			res, err := p.Episode(ctx, ids, season, episode, r.language)
+			var res *providers.Result
+			var err error
+			if op, ok := p.(episodeOrderProvider); ok && order != "aired" {
+				res, err = op.EpisodeByOrder(ctx, ids, order, season, episode, r.language)
+			} else {
+				res, err = p.Episode(ctx, ids, season, episode, r.language)
+			}
 			if err != nil {
 				if !errors.Is(err, httpx.ErrNotFound) && firstErr == nil {
 					firstErr = err

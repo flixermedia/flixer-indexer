@@ -226,10 +226,21 @@ func (p *Provider) Movie(ctx context.Context, q providers.Query) (*providers.Res
 	return &providers.Result{IDs: ids, Meta: meta, Images: images(d.Artworks, movieArt)}, nil
 }
 
-func (p *Provider) Episode(ctx context.Context, ids map[string]string, season, episode int, _ string) (*providers.Result, error) {
+func (p *Provider) Episode(ctx context.Context, ids map[string]string, season, episode int, language string) (*providers.Result, error) {
+	return p.EpisodeByOrder(ctx, ids, "aired", season, episode, language)
+}
+
+func (p *Provider) EpisodeByOrder(ctx context.Context, ids map[string]string, order string, season, episode int, _ string) (*providers.Result, error) {
 	id := ids["tvdb"]
 	if id == "" {
 		return nil, httpx.ErrNotFound
+	}
+	orderPath := "default"
+	switch strings.ToLower(strings.TrimSpace(order)) {
+	case "dvd":
+		orderPath = "dvd"
+	case "absolute":
+		orderPath = "absolute"
 	}
 	var res struct {
 		Data struct {
@@ -243,7 +254,12 @@ func (p *Provider) Episode(ctx context.Context, ids map[string]string, season, e
 			} `json:"episodes"`
 		} `json:"data"`
 	}
-	path := fmt.Sprintf("/series/%s/episodes/default?season=%d&episodeNumber=%d", id, season, episode)
+	var path string
+	if orderPath == "absolute" {
+		path = fmt.Sprintf("/series/%s/episodes/%s?episodeNumber=%d", id, orderPath, episode)
+	} else {
+		path = fmt.Sprintf("/series/%s/episodes/%s?season=%d&episodeNumber=%d", id, orderPath, season, episode)
+	}
 	if err := p.get(ctx, path, &res); err != nil {
 		return nil, err
 	}

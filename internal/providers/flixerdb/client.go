@@ -35,13 +35,16 @@ type Client struct {
 	userAgent         string
 	readEnabled       bool
 	contributeEnabled bool
+	requireComplete   bool
 	readHTTP          *http.Client
 	writeHTTP         *http.Client
 }
 
-// New creates a Flixer Database client from settings. By default, contributing is enabled.
+// New creates a Flixer Database client from settings. By default, contributing
+// and requiring complete metadata + primary photo are enabled.
 func New(cfg *models.FlixerDatabaseSettings, userAgent string) *Client {
 	contribute := true
+	requireComplete := true
 	readEnabled := false
 	endpoint := DefaultEndpointURL
 	token := ""
@@ -50,6 +53,9 @@ func New(cfg *models.FlixerDatabaseSettings, userAgent string) *Client {
 	if cfg != nil {
 		if cfg.ContributeEnabled != nil {
 			contribute = *cfg.ContributeEnabled
+		}
+		if cfg.RequireComplete != nil {
+			requireComplete = *cfg.RequireComplete
 		}
 		readEnabled = cfg.ReadEnabled
 		if strings.TrimSpace(cfg.EndpointURL) != "" {
@@ -66,6 +72,7 @@ func New(cfg *models.FlixerDatabaseSettings, userAgent string) *Client {
 		userAgent:         userAgent,
 		readEnabled:       readEnabled,
 		contributeEnabled: contribute,
+		requireComplete:   requireComplete,
 		readHTTP:          &http.Client{Timeout: 1500 * time.Millisecond},
 		writeHTTP:         &http.Client{Timeout: 15 * time.Second},
 	}
@@ -77,6 +84,36 @@ func (c *Client) CanRead() bool {
 
 func (c *Client) CanContribute() bool {
 	return c != nil && c.contributeEnabled && c.endpoint != ""
+}
+
+// IsSatisfiedForFlixerDB reports whether an item has a complete dataset of
+// reasonable metadata (not counting lyrics/segments) and at least one primary photo.
+func IsSatisfiedForFlixerDB(kind string, meta models.Metadata, imgs []models.Image) bool {
+	if strings.TrimSpace(meta.Title) == "" {
+		return false
+	}
+	hasPrimaryPhoto := false
+	for _, img := range imgs {
+		if (img.Type == models.ImagePoster || img.Type == models.ImageThumb || img.Type == models.ImageBackdrop) &&
+			(strings.TrimSpace(img.Path) != "" || strings.TrimSpace(img.URL) != "") {
+			hasPrimaryPhoto = true
+			break
+		}
+	}
+	if !hasPrimaryPhoto {
+		return false
+	}
+	switch kind {
+	case models.ItemMovie, models.ItemSeries:
+		return meta.Year > 0 && strings.TrimSpace(meta.Overview) != "" && len(meta.Genres) > 0
+	case models.ItemEpisode:
+		return strings.TrimSpace(meta.Overview) != ""
+	case models.ItemAlbum, models.ItemTrack:
+		hasArtist := strings.TrimSpace(meta.Artist) != "" || strings.TrimSpace(meta.AlbumArtist) != ""
+		return meta.Year > 0 && len(meta.Genres) > 0 && hasArtist
+	default:
+		return false
+	}
 }
 
 type VideoContribution struct {
@@ -126,9 +163,9 @@ type dbItemResponse struct {
 	} `json:"images"`
 }
 
-// Lookup queries flixer-database first. Returns nil, nil on miss or error so callers fall back cleanly.
-func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*providers.Result, error) {
-	if !c.CanRead() {
+// LookupEpisode queries flixer-database for an episode by series external IDs, order, season, and episode.
+func (c *Client) LookupEpisode(ctx context.Context, seriesIDs map[string]string, order string, season, episode int) (*providers.Result, error) {
+	if !c.CanRead() || episode <= 0 {
 		return nil, nil
 	}
 	u, err := url.Parse(c.endpoint + "/v1/lookup")
@@ -136,21 +173,109 @@ func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*p
 		return nil, nil
 	}
 	params := u.Query()
-	params.Set("kind", kind)
-	if q.Title != "" {
-		params.Set("title", q.Title)
+	params.Set("kind", "episode")
+	if v := strings.TrimSpace(seriesIDs["tmdb"]); v != "" {
+		params.Set("seriesTmdbId", v)
 	}
-	if q.Year > 0 {
-		params.Set("year", strconv.Itoa(q.Year))
+	if v := strings.TrimSpace(seriesIDs["tvdb"]); v != "" {
+		params.Set("seriesTvdbId", v)
 	}
-	for k, v := range q.IDs {
-		if v != "" {
-			params.Set(strings.ToLower(k), v)
-		}
+	if v := strings.TrimSpace(seriesIDs["imdb"]); v != "" {
+		params.Set("seriesImdbId", v)
 	}
+	if order != "" {
+		params.Set("order", order)
+	}
+	params.Set("season", strconv.Itoa(season))
+	params.Set("episode", strconv.Itoa(episode))
 	u.RawQuery = params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	resp, err := c.readHTTP.Do(req)
+	if err != nil {
+		return nil, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	var item dbItemResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&item); err != nil {
+		return nil, nil
+	}
+	if item.ExternalIDs == nil {
+		item.ExternalIDs = map[string]string{}
+	}
+	if item.Slug != "" {
+		item.ExternalIDs["flixer"] = item.Slug
+	} else if item.ShortID != "" {
+		item.ExternalIDs["flixer"] = item.ShortID
+	}
+	var colName string
+	if item.Collection != nil {
+		colName = item.Collection.Name
+	}
+	res := &providers.Result{
+		IDs: item.ExternalIDs,
+		Meta: models.Metadata{
+			Title: item.Title, OriginalTitle: item.OriginalTitle, SortTitle: item.SortTitle,
+			Year: item.Year, Overview: item.Overview, Tagline: item.Tagline,
+			PremiereDate: item.PremiereDate, ContentRating: item.ContentRating, Status: item.Status,
+			Language: item.Language, Country: item.Country, Runtime: item.Runtime,
+			Genres: item.Genres, Collection: colName, TrackNumber: item.TrackNumber, DiscNumber: item.DiscNumber,
+		},
+	}
+	for _, img := range item.Images {
+		res.Images = append(res.Images, models.Image{
+			Type: img.Kind, URL: img.URL, Language: img.Language,
+			Width: img.Width, Height: img.Height, Provider: "flixer-database",
+		})
+	}
+	return res, nil
+}
+
+// Lookup queries flixer-database first, prioritizing FlixerDB slug/short IDs. Returns nil, nil on miss or error so callers fall back cleanly.
+func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*providers.Result, error) {
+	if !c.CanRead() {
+		return nil, nil
+	}
+	var targetURL string
+	for _, key := range []string{"slug", "flixerdb", "flixer"} {
+		if v := strings.TrimSpace(q.IDs[key]); v != "" {
+			targetURL = c.endpoint + "/v1/items/" + url.PathEscape(v)
+			break
+		}
+	}
+	if targetURL == "" {
+		u, err := url.Parse(c.endpoint + "/v1/lookup")
+		if err != nil {
+			return nil, nil
+		}
+		params := u.Query()
+		params.Set("kind", kind)
+		if q.Title != "" {
+			params.Set("title", q.Title)
+		}
+		if q.Year > 0 {
+			params.Set("year", strconv.Itoa(q.Year))
+		}
+		for k, v := range q.IDs {
+			if v != "" {
+				params.Set(strings.ToLower(k), v)
+			}
+		}
+		u.RawQuery = params.Encode()
+		targetURL = u.String()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, nil
 	}
@@ -175,7 +300,9 @@ func (c *Client) Lookup(ctx context.Context, kind string, q providers.Query) (*p
 	if item.ExternalIDs == nil {
 		item.ExternalIDs = map[string]string{}
 	}
-	if item.ShortID != "" {
+	if item.Slug != "" {
+		item.ExternalIDs["flixer"] = item.Slug
+	} else if item.ShortID != "" {
 		item.ExternalIDs["flixer"] = item.ShortID
 	}
 	colName := ""
@@ -221,6 +348,9 @@ func (c *Client) ContributeAsync(kind string, res *providers.Result) {
 	if !c.CanContribute() || res == nil {
 		return
 	}
+	if c.requireComplete && !IsSatisfiedForFlixerDB(kind, res.Meta, res.Images) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -262,18 +392,20 @@ func (c *Client) contributeItemWithParent(ctx context.Context, kind string, res 
 		}
 		if artistName != "" {
 			artistIDs := map[string]string{}
-			if mb := strings.TrimSpace(res.IDs["musicbrainz_artist"]); mb != "" {
+			mb := strings.TrimSpace(res.IDs["musicbrainz_artist"])
+			if mb == "" {
+				mb = strings.TrimSpace(res.IDs["musicbrainzAlbumArtist"])
+			}
+			if mb != "" {
 				artistIDs["musicbrainz"] = mb
 			}
 			if adb := strings.TrimSpace(res.IDs["audiodb_artist"]); adb != "" {
 				artistIDs["audiodb"] = adb
 			}
-			if len(artistIDs) > 0 {
-				parentID = c.contributeItem(ctx, "artist", &providers.Result{
-					Meta: models.Metadata{Title: artistName},
-					IDs:  artistIDs,
-				})
-			}
+			parentID = c.contributeItem(ctx, "artist", &providers.Result{
+				Meta: models.Metadata{Title: artistName},
+				IDs:  artistIDs,
+			})
 		}
 	}
 
@@ -378,7 +510,13 @@ func (c *Client) ContributeImagesAsync(kind string, ids map[string]string, imgs 
 // ContributeLocalItemAndImagesAsync uploads local metadata and local image files (converted to WebP q=75)
 // during library rescans even when upstream providers were skipped (e.g. NFO or already-cached files).
 func (c *Client) ContributeLocalItemAndImagesAsync(kind string, meta models.Metadata, ids map[string]string, localImgs []models.Image) {
-	if !c.CanContribute() || strings.TrimSpace(meta.Title) == "" || len(ids) == 0 {
+	if !c.CanContribute() || strings.TrimSpace(meta.Title) == "" {
+		return
+	}
+	if c.requireComplete && !IsSatisfiedForFlixerDB(kind, meta, localImgs) {
+		return
+	}
+	if !c.requireComplete && len(ids) == 0 {
 		return
 	}
 	go func() {
@@ -597,6 +735,50 @@ func (c *Client) LookupLyrics(ctx context.Context, title, artist, album string, 
 	return "", false
 }
 
+// ContributeTrackAsync sends a track's metadata and parent album external IDs to flixer-database in the background.
+func (c *Client) ContributeTrackAsync(title, artist, album string, albumIDs map[string]string, trackNumber, discNumber, durationMs int) {
+	if !c.CanContribute() || strings.TrimSpace(title) == "" || len(albumIDs) == 0 {
+		return
+	}
+	idsCopy := make(map[string]string, len(albumIDs))
+	for k, v := range albumIDs {
+		if v != "" {
+			idsCopy[k] = v
+		}
+	}
+	if len(idsCopy) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		runtimeMin := 0
+		if durationMs > 0 {
+			runtimeMin = (durationMs + 30000) / 60000
+			if runtimeMin < 1 {
+				runtimeMin = 1
+			}
+		}
+		payload := map[string]any{
+			"instanceId":        c.instanceID,
+			"source":            "flixer-indexer",
+			"kind":              "track",
+			"title":             title,
+			"parentExternalIds": idsCopy,
+			"trackNumber":       trackNumber,
+			"discNumber":        discNumber,
+			"runtime":           runtimeMin,
+			"externalIds":       map[string]string{},
+			"extra": map[string]any{
+				"artist":          artist,
+				"album":           album,
+				"durationSeconds": durationMs / 1000,
+			},
+		}
+		c.postJSON(ctx, "/v1/contribute/item", payload)
+	}()
+}
+
 // ContributeLyricsAsync sends fetched track lyrics to flixer-database in the background.
 func (c *Client) ContributeLyricsAsync(title, artist, album string, durationMs int, text string) {
 	if !c.CanContribute() || strings.TrimSpace(title) == "" || strings.TrimSpace(text) == "" {
@@ -624,7 +806,7 @@ func (c *Client) ContributeLyricsAsync(title, artist, album string, durationMs i
 }
 
 // LookupSegments checks flixer-database for cached intro/outro/credits timings.
-func (c *Client) LookupSegments(ctx context.Context, kind string, providerIDs map[string]string) (map[string]models.IntroTimeRange, bool) {
+func (c *Client) LookupSegments(ctx context.Context, kind string, providerIDs map[string]string, season, episode *int) (map[string]models.IntroTimeRange, bool) {
 	if !c.CanRead() || len(providerIDs) == 0 {
 		return nil, false
 	}
@@ -635,6 +817,10 @@ func (c *Client) LookupSegments(ctx context.Context, kind string, providerIDs ma
 	params := u.Query()
 	if kind != "" {
 		params.Set("kind", kind)
+	}
+	if kind == models.ItemEpisode && season != nil && episode != nil {
+		params.Set("season", strconv.Itoa(*season))
+		params.Set("episode", strconv.Itoa(*episode))
 	}
 	for k, v := range providerIDs {
 		if v != "" {
@@ -669,16 +855,28 @@ func (c *Client) LookupSegments(ctx context.Context, kind string, providerIDs ma
 	res := make(map[string]models.IntroTimeRange, len(out.Segments))
 	for _, seg := range out.Segments {
 		if seg.SegmentType != "" && seg.EndMs > seg.StartMs {
-			res[seg.SegmentType] = models.IntroTimeRange{StartMs: int64(seg.StartMs), EndMs: int64(seg.EndMs)}
+			key := seg.SegmentType
+			if key == "outro" {
+				key = "credits"
+			}
+			if _, exists := res[key]; !exists {
+				res[key] = models.IntroTimeRange{StartMs: int64(seg.StartMs), EndMs: int64(seg.EndMs)}
+			}
 		}
 	}
 	return res, len(res) > 0
 }
 
 // ContributeSegmentsAsync sends fetched intro/credits segments to flixer-database in the background.
-func (c *Client) ContributeSegmentsAsync(kind string, providerIDs map[string]string, segments map[string]models.IntroTimeRange) {
+func (c *Client) ContributeSegmentsAsync(kind string, providerIDs map[string]string, season, episode *int, segments map[string]models.IntroTimeRange) {
 	if !c.CanContribute() || len(providerIDs) == 0 || len(segments) == 0 {
 		return
+	}
+	idsCopy := make(map[string]string, len(providerIDs))
+	for k, v := range providerIDs {
+		if v != "" {
+			idsCopy[k] = v
+		}
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -688,8 +886,12 @@ func (c *Client) ContributeSegmentsAsync(kind string, providerIDs map[string]str
 			if rng.EndMs <= rng.StartMs {
 				continue
 			}
+			normType := segType
+			if normType == "credits" {
+				normType = "outro"
+			}
 			segList = append(segList, map[string]any{
-				"segmentType": segType,
+				"segmentType": normType,
 				"startMs":     rng.StartMs,
 				"endMs":       rng.EndMs,
 				"source":      "theintrodb",
@@ -699,10 +901,16 @@ func (c *Client) ContributeSegmentsAsync(kind string, providerIDs map[string]str
 			return
 		}
 		payload := map[string]any{
-			"instanceId":  c.instanceID,
-			"kind":        kind,
-			"externalIds": providerIDs,
-			"segments":    segList,
+			"instanceId": c.instanceID,
+			"kind":       kind,
+			"segments":   segList,
+		}
+		if kind == models.ItemEpisode && season != nil && episode != nil {
+			payload["parentExternalIds"] = idsCopy
+			payload["seasonNumber"] = *season
+			payload["episodeNumber"] = *episode
+		} else {
+			payload["externalIds"] = idsCopy
 		}
 		c.postJSON(ctx, "/v1/contribute/item", payload)
 	}()

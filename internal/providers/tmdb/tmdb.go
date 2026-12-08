@@ -353,8 +353,12 @@ func (p *Provider) Season(ctx context.Context, ids map[string]string, season int
 	if err := p.get(ctx, "/tv/"+id+"/season/"+strconv.Itoa(season), []string{"language", language}, &d); err != nil {
 		return nil, err
 	}
+	idsMap := map[string]string{}
+	if d.ID > 0 {
+		idsMap["tmdb"] = strconv.Itoa(d.ID)
+	}
 	res := &providers.Result{
-		IDs: map[string]string{},
+		IDs: idsMap,
 		Meta: models.Metadata{
 			Title: d.Name, Overview: d.Overview, PremiereDate: d.AirDate,
 			Year: yearOf(d.AirDate), TotalEpisodes: len(d.Episodes),
@@ -368,9 +372,18 @@ func (p *Provider) Season(ctx context.Context, ids map[string]string, season int
 }
 
 func (p *Provider) Episode(ctx context.Context, ids map[string]string, season, episode int, language string) (*providers.Result, error) {
+	return p.EpisodeByOrder(ctx, ids, "aired", season, episode, language)
+}
+
+func (p *Provider) EpisodeByOrder(ctx context.Context, ids map[string]string, order string, season, episode int, language string) (*providers.Result, error) {
 	id := ids["tmdb"]
 	if id == "" {
 		return nil, httpx.ErrNotFound
+	}
+	if order == "dvd" || order == "absolute" {
+		if airedS, airedE, ok := p.resolveEpisodeGroupCoords(ctx, id, order, season, episode); ok {
+			season, episode = airedS, airedE
+		}
 	}
 	var d struct {
 		ID          int          `json:"id"`
@@ -400,6 +413,65 @@ func (p *Provider) Episode(ctx context.Context, ids map[string]string, season, e
 		res.Images = append(res.Images, models.Image{Type: models.ImageThumb, URL: p.images + d.StillPath, Provider: "tmdb"})
 	}
 	return res, nil
+}
+
+func (p *Provider) resolveEpisodeGroupCoords(ctx context.Context, tmdbID, order string, targetSeason, targetEpisode int) (int, int, bool) {
+	wantType := 0
+	if order == "dvd" {
+		wantType = 4
+	} else if order == "absolute" {
+		wantType = 6
+	}
+	if wantType == 0 {
+		return 0, 0, false
+	}
+	var list struct {
+		Results []struct {
+			ID   string `json:"id"`
+			Type int    `json:"type"`
+		} `json:"results"`
+	}
+	if err := p.get(ctx, "/tv/"+tmdbID+"/episode_groups", nil, &list); err != nil {
+		return 0, 0, false
+	}
+	groupID := ""
+	for _, g := range list.Results {
+		if g.Type == wantType && g.ID != "" {
+			groupID = g.ID
+			break
+		}
+	}
+	if groupID == "" {
+		return 0, 0, false
+	}
+	var detail struct {
+		Groups []struct {
+			Order    int `json:"order"`
+			Episodes []struct {
+				Order         int `json:"order"`
+				SeasonNumber  int `json:"season_number"`
+				EpisodeNumber int `json:"episode_number"`
+			} `json:"episodes"`
+		} `json:"groups"`
+	}
+	if err := p.get(ctx, "/tv/episode_group/"+groupID, nil, &detail); err != nil {
+		return 0, 0, false
+	}
+	for _, g := range detail.Groups {
+		for idx, ep := range g.Episodes {
+			epNum := ep.Order + 1
+			if epNum <= 0 {
+				epNum = idx + 1
+			}
+			if order == "absolute" && epNum == targetEpisode {
+				return ep.SeasonNumber, ep.EpisodeNumber, true
+			}
+			if order == "dvd" && g.Order == targetSeason && epNum == targetEpisode {
+				return ep.SeasonNumber, ep.EpisodeNumber, true
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // Images lets TMDB act as an artwork source for items another provider identified.
