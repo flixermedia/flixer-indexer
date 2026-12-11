@@ -80,6 +80,9 @@ func (s *Server) Handler() http.Handler {
 	signed.HandleFunc("POST /internal/themes/queue", s.queueThemes)
 	signed.HandleFunc("POST /internal/intro/queue", s.queueIntroSegments)
 	signed.HandleFunc("POST /internal/people/image", s.personImage)
+	signed.HandleFunc("GET /internal/people/image/{id}", s.getPersonImage)
+	signed.HandleFunc("PUT /internal/people/image/{id}", s.putPersonImage)
+	signed.HandleFunc("DELETE /internal/people/image/{id}", s.deletePersonImage)
 	signed.HandleFunc("POST /internal/people/bio", s.personBio)
 	signed.HandleFunc("POST /internal/subtitles/list", s.subtitleList)
 	signed.HandleFunc("POST /internal/subtitles/search", s.subtitleSearch)
@@ -155,7 +158,11 @@ type ctxKey struct{}
 
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		limit := int64(maxBody)
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/internal/people/image/") {
+			limit = maxPersonPhoto
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return

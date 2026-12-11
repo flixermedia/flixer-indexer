@@ -60,3 +60,47 @@ func TestLookupHitAndDefaultContribute(t *testing.T) {
 		t.Fatalf("unexpected lookup result: %+v", res)
 	}
 }
+
+func TestContributePeopleSkipsExistingAndOnlyAddsMissing(t *testing.T) {
+	var contributed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/lookup":
+			title := r.URL.Query().Get("title")
+			if title == "Existing Person" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":       "existing-id",
+					"overview": "Already has bio",
+					"tagline":  "Already has tagline",
+					"images":   []map[string]string{{"url": "https://cdn.flixer.dev/webp/existing.webp"}},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/v1/contribute/item":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if title, ok := body["title"].(string); ok {
+				contributed = append(contributed, title)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "new-id"})
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(&models.FlixerDatabaseSettings{
+		ReadEnabled:       true,
+		EndpointURL:       srv.URL,
+		EntitlementsToken: "tok",
+	}, "test-ua")
+	c.contributePeople(context.Background(), []models.Person{
+		{Name: "Existing Person", Image: "https://image.tmdb.org/t/p/w185/new.jpg"},
+		{Name: "New Person"},
+	}, nil)
+
+	if len(contributed) != 1 || contributed[0] != "New Person" {
+		t.Fatalf("expected only New Person to be contributed, got %v", contributed)
+	}
+}

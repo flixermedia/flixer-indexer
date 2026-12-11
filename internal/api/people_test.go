@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/flixermedia/flixer-indexer/internal/auth"
 )
 
 func TestPersonImageServedFromCacheAndRestrictedToProviders(t *testing.T) {
@@ -73,5 +76,49 @@ func TestDownloadedPersonPhotoIsStoredAsJPEGByPersonID(t *testing.T) {
 	defer file.Close()
 	if _, format, err := image.DecodeConfig(file); err != nil || format != "jpeg" {
 		t.Fatalf("stored image format = %q, %v", format, err)
+	}
+}
+
+func TestPersonImagePutGetDeleteAndFlixerDbHost(t *testing.T) {
+	if !func() bool { _, ok := allowedPersonPhoto("https://cdn.flixer.dev/webp/test.webp"); return ok }() {
+		t.Fatal("expected cdn.flixer.dev to be allowed")
+	}
+	if !func() bool { _, ok := allowedPersonPhoto("https://db.flixer.dev/img/320/test.webp"); return ok }() {
+		t.Fatal("expected db.flixer.dev to be allowed")
+	}
+
+	var pngData bytes.Buffer
+	source := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	source.Set(0, 0, color.RGBA{R: 120, G: 40, B: 80, A: 255})
+	if err := png.Encode(&pngData, source); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := t.TempDir()
+	personID := "01234567-89ab-cdef-0123-456789abcdef"
+	h := (&Server{Secret: secret, CachePath: cache, Log: slog.Default()}).Handler()
+
+	// PUT custom photo
+	putReq := httptest.NewRequest(http.MethodPut, "/internal/people/image/"+personID, bytes.NewReader(pngData.Bytes()))
+	auth.Sign(secret, putReq, pngData.Bytes(), time.Now())
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d", putRec.Code)
+	}
+
+	// GET cached photo
+	getRec := do(h, http.MethodGet, "/internal/people/image/"+personID, nil, true)
+	if getRec.Code != http.StatusOK || getRec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("GET = %d %q", getRec.Code, getRec.Header().Get("Content-Type"))
+	}
+
+	// DELETE cached photo
+	delRec := do(h, http.MethodDelete, "/internal/people/image/"+personID, nil, true)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d", delRec.Code)
+	}
+	if getRecAfter := do(h, http.MethodGet, "/internal/people/image/"+personID, nil, true); getRecAfter.Code != http.StatusNotFound {
+		t.Fatalf("GET after delete = %d", getRecAfter.Code)
 	}
 }

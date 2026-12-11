@@ -152,7 +152,7 @@ func AllowedPersonImage(image string) bool {
 		return false
 	}
 	switch parsed.Hostname() {
-	case "image.tmdb.org", "artworks.thetvdb.com", "thetvdb.com", "www.thetvdb.com", "i.discogs.com":
+	case "image.tmdb.org", "artworks.thetvdb.com", "thetvdb.com", "www.thetvdb.com", "i.discogs.com", "cdn.flixer.dev", "db.flixer.dev":
 		return true
 	}
 	return false

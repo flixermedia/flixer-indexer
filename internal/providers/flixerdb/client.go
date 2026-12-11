@@ -954,8 +954,17 @@ func (c *Client) contributePeople(ctx context.Context, cast, crew []models.Perso
 				IDs:  map[string]string{"person_name": key},
 				Meta: models.Metadata{Title: name},
 			}
-			personID := c.contributeItem(ctx, "person", res)
+			existing, found := c.lookupPersonEntry(ctx, name)
+			var personID string
+			if found {
+				personID = existing.ID
+			} else {
+				personID = c.contributeItem(ctx, "person", res)
+			}
 			if personID == "" {
+				continue
+			}
+			if found && len(existing.Images) > 0 {
 				continue
 			}
 			var remoteURL, localPath string
@@ -987,57 +996,87 @@ func (c *Client) contributePeople(ctx context.Context, cast, crew []models.Perso
 	}
 }
 
-// LookupPerson checks flixer-database for a cached person biography and portrait.
-func (c *Client) LookupPerson(ctx context.Context, name string) (bio, description, source, urlStr, imageURL string, ok bool) {
-	if !c.CanRead() || strings.TrimSpace(name) == "" {
-		return "", "", "", "", "", false
-	}
-	u, err := url.Parse(c.endpoint + "/v1/lookup")
-	if err != nil {
-		return "", "", "", "", "", false
-	}
-	params := u.Query()
-	params.Set("kind", "person")
-	params.Set("title", strings.TrimSpace(name))
-	u.RawQuery = params.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return "", "", "", "", "", false
-	}
-	req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
-	resp, err := c.readHTTP.Do(req)
-	if err != nil {
-		return "", "", "", "", "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", "", "", "", false
-	}
-	var out struct {
-		Overview string         `json:"overview"`
-		Tagline  string         `json:"tagline"`
-		Extra    map[string]any `json:"extra"`
-		Images   []struct {
-			URL string `json:"url"`
-		} `json:"images"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", "", "", "", "", false
-	}
-	if strings.TrimSpace(out.Overview) == "" {
-		return "", "", "", "", "", false
-	}
-	src, _ := out.Extra["source"].(string)
-	uVal, _ := out.Extra["url"].(string)
-	img := ""
-	if len(out.Images) > 0 {
-		img = out.Images[0].URL
-	}
-	return out.Overview, out.Tagline, src, uVal, img, true
+type personLookupEntry struct {
+	ID       string
+	Overview string
+	Tagline  string
+	Source   string
+	URL      string
+	Images   []string
 }
 
-// ContributePersonBioAsync sends a fetched person biography and portrait to flixer-database.
+func (c *Client) lookupPersonEntry(ctx context.Context, name string) (personLookupEntry, bool) {
+	if !c.CanRead() || strings.TrimSpace(name) == "" {
+		return personLookupEntry{}, false
+	}
+	for _, kind := range []string{"person", "artist"} {
+		u, err := url.Parse(c.endpoint + "/v1/lookup")
+		if err != nil {
+			continue
+		}
+		params := u.Query()
+		params.Set("kind", kind)
+		params.Set("title", strings.TrimSpace(name))
+		u.RawQuery = params.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+c.entitlementsToken)
+		resp, err := c.readHTTP.Do(req)
+		if err != nil {
+			continue
+		}
+		var out struct {
+			ID       string         `json:"id"`
+			Overview string         `json:"overview"`
+			Tagline  string         `json:"tagline"`
+			Extra    map[string]any `json:"extra"`
+			Images   []struct {
+				URL string `json:"url"`
+			} `json:"images"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || decErr != nil {
+			continue
+		}
+		src, _ := out.Extra["source"].(string)
+		uVal, _ := out.Extra["url"].(string)
+		imgs := make([]string, 0, len(out.Images))
+		for _, im := range out.Images {
+			if strings.TrimSpace(im.URL) != "" {
+				imgs = append(imgs, im.URL)
+			}
+		}
+		return personLookupEntry{
+			ID:       out.ID,
+			Overview: out.Overview,
+			Tagline:  out.Tagline,
+			Source:   src,
+			URL:      uVal,
+			Images:   imgs,
+		}, true
+	}
+	return personLookupEntry{}, false
+}
+
+// LookupPerson checks flixer-database for a cached person biography and portrait.
+func (c *Client) LookupPerson(ctx context.Context, name string) (bio, description, source, urlStr, imageURL string, ok bool) {
+	entry, found := c.lookupPersonEntry(ctx, name)
+	if !found || strings.TrimSpace(entry.Overview) == "" {
+		return "", "", "", "", "", false
+	}
+	img := ""
+	if len(entry.Images) > 0 {
+		img = entry.Images[0]
+	}
+	return entry.Overview, entry.Tagline, entry.Source, entry.URL, img, true
+}
+
+// ContributePersonBioAsync sends a fetched person biography and portrait to flixer-database,
+// looking up the person first so existing FlixerDB data is never overwritten.
 func (c *Client) ContributePersonBioAsync(name, description, biography, source, pageURL, imageURL string) {
 	if !c.CanContribute() || strings.TrimSpace(name) == "" || strings.TrimSpace(biography) == "" {
 		return
@@ -1046,6 +1085,35 @@ func (c *Client) ContributePersonBioAsync(name, description, biography, source, 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		key := strings.ToLower(strings.TrimSpace(name))
+		existing, found := c.lookupPersonEntry(ctx, name)
+		if found {
+			missingOverview := strings.TrimSpace(existing.Overview) == "" && strings.TrimSpace(biography) != ""
+			missingTagline := strings.TrimSpace(existing.Tagline) == "" && strings.TrimSpace(description) != ""
+			missingImage := len(existing.Images) == 0 && strings.HasPrefix(imageURL, "http")
+			if !missingOverview && !missingTagline && !missingImage {
+				return
+			}
+			personID := existing.ID
+			if missingOverview || missingTagline {
+				meta := models.Metadata{Title: strings.TrimSpace(name)}
+				if missingTagline {
+					meta.Tagline = description
+				}
+				if missingOverview {
+					meta.Overview = biography
+				}
+				if id := c.contributeItem(ctx, "person", &providers.Result{
+					IDs:  map[string]string{"person_name": key},
+					Meta: meta,
+				}); id != "" {
+					personID = id
+				}
+			}
+			if personID != "" && missingImage {
+				c.contributeImages(ctx, personID, []models.Image{{Type: "portrait", URL: imageURL}})
+			}
+			return
+		}
 		res := &providers.Result{
 			IDs: map[string]string{"person_name": key},
 			Meta: models.Metadata{

@@ -22,6 +22,7 @@ import (
 // Person photos come from provider-supplied metadata, so only these hosts are ever requested.
 var personPhotoHosts = map[string]bool{
 	"image.tmdb.org": true, "artworks.thetvdb.com": true, "thetvdb.com": true, "www.thetvdb.com": true, "i.discogs.com": true,
+	"cdn.flixer.dev": true, "db.flixer.dev": true,
 }
 
 const (
@@ -41,8 +42,9 @@ var (
 )
 
 type personImageRequest struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+	ID      string `json:"id"`
+	URL     string `json:"url"`
+	Refresh bool   `json:"refresh,omitempty"`
 }
 
 func allowedPersonPhoto(raw string) (string, bool) {
@@ -71,12 +73,14 @@ func (s *Server) personImage(w http.ResponseWriter, r *http.Request) {
 	base := filepath.Join(s.CachePath, personCacheDir, strings.ToLower(req.ID)+".jpg")
 
 	path, ctype := cachedPersonPhoto(base)
-	if path == "" {
+	if path == "" || req.Refresh {
 		lock, _ := personLocks.LoadOrStore(base, &sync.Mutex{})
 		mu := lock.(*sync.Mutex)
 		mu.Lock()
-		path, ctype = cachedPersonPhoto(base)
-		if path == "" {
+		if !req.Refresh {
+			path, ctype = cachedPersonPhoto(base)
+		}
+		if path == "" || req.Refresh {
 			var err error
 			path, ctype, err = downloadPersonPhoto(r, photo, base)
 			if err != nil {
@@ -107,6 +111,84 @@ func (s *Server) personImage(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, filepath.Base(path), info.ModTime(), f)
 }
 
+// getPersonImage serves an already-cached person photo from providers/people/<id>.jpg.
+func (s *Server) getPersonImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if !personIDPattern.MatchString(id) || s.CachePath == "" {
+		writeError(w, http.StatusBadRequest, "valid person id is required")
+		return
+	}
+	base := filepath.Join(s.CachePath, personCacheDir, id+".jpg")
+	path, ctype := cachedPersonPhoto(base)
+	if path == "" {
+		writeError(w, http.StatusNotFound, "image not found")
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "image not found")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusNotFound, "image not found")
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, filepath.Base(path), info.ModTime(), f)
+}
+
+// putPersonImage stores an admin-uploaded custom person photo in providers/people/<id>.jpg.
+func (s *Server) putPersonImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if !personIDPattern.MatchString(id) || s.CachePath == "" {
+		writeError(w, http.StatusBadRequest, "valid person id is required")
+		return
+	}
+	data := body(r)
+	if len(data) == 0 || len(data) > maxPersonPhoto {
+		writeError(w, http.StatusBadRequest, "valid image body is required")
+		return
+	}
+	base := filepath.Join(s.CachePath, personCacheDir, id+".jpg")
+	lock, _ := personLocks.LoadOrStore(base, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer func() {
+		mu.Unlock()
+		personLocks.Delete(base)
+	}()
+	if _, _, err := encodeAndStorePersonJPEG(data, base); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid image body")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deletePersonImage removes a cached person photo from providers/people/<id>.jpg.
+func (s *Server) deletePersonImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if !personIDPattern.MatchString(id) || s.CachePath == "" {
+		writeError(w, http.StatusBadRequest, "valid person id is required")
+		return
+	}
+	base := filepath.Join(s.CachePath, personCacheDir, id+".jpg")
+	lock, _ := personLocks.LoadOrStore(base, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	defer func() {
+		mu.Unlock()
+		personLocks.Delete(base)
+	}()
+	if err := os.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusInternalServerError, "could not delete image")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func cachedPersonPhoto(base string) (string, string) {
 	if info, err := os.Stat(base); err == nil && info.Mode().IsRegular() {
 		return base, "image/jpeg"
@@ -134,11 +216,14 @@ func downloadPersonPhoto(r *http.Request, photo, base string) (string, string, e
 	if err != nil || len(data) == 0 || len(data) > maxPersonPhoto {
 		return "", "", errors.New("invalid image body")
 	}
+	return encodeAndStorePersonJPEG(data, base)
+}
+
+func encodeAndStorePersonJPEG(data []byte, dest string) (string, string, error) {
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return "", "", errors.New("invalid image body")
 	}
-	dest := base
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return "", "", err
 	}
