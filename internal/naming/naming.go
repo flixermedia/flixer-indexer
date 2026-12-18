@@ -22,9 +22,15 @@ var audioExt = map[string]bool{
 
 var imageExt = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
 
-func IsVideo(name string) bool { return videoExt[strings.ToLower(filepath.Ext(name))] }
-func IsAudio(name string) bool { return audioExt[strings.ToLower(filepath.Ext(name))] }
-func IsImage(name string) bool { return imageExt[strings.ToLower(filepath.Ext(name))] }
+var bookExt = map[string]bool{".epub": true, ".pdf": true, ".cbz": true, ".txt": true}
+
+var audiobookExt = map[string]bool{".m4b": true, ".mp3": true, ".m4a": true}
+
+func IsVideo(name string) bool     { return videoExt[strings.ToLower(filepath.Ext(name))] }
+func IsAudio(name string) bool     { return audioExt[strings.ToLower(filepath.Ext(name))] }
+func IsImage(name string) bool     { return imageExt[strings.ToLower(filepath.Ext(name))] }
+func IsBook(name string) bool      { return bookExt[strings.ToLower(filepath.Ext(name))] }
+func IsAudiobook(name string) bool { return audiobookExt[strings.ToLower(filepath.Ext(name))] }
 
 // Base returns the file name without its extension.
 func Base(name string) string {

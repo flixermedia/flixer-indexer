@@ -8,6 +8,7 @@ const (
 	LibraryTVShows    = "tvshows"
 	LibraryMusic      = "music"
 	LibraryHomeVideos = "homevideos"
+	LibraryBooks      = "books"
 	LibraryMixed      = "mixed"
 )
 
@@ -17,9 +18,11 @@ const (
 	ItemSeries  = "series"
 	ItemSeason  = "season"
 	ItemEpisode = "episode"
-	ItemAlbum   = "album"
-	ItemTrack   = "track"
-	ItemVideo   = "video"
+	ItemAlbum     = "album"
+	ItemTrack     = "track"
+	ItemBook      = "book"
+	ItemAudiobook = "audiobook"
+	ItemVideo     = "video"
 )
 
 const (
@@ -225,6 +228,10 @@ type Metadata struct {
 	TotalTracks   int                `json:"totalTracks,omitempty"`
 	TotalSeasons  int                `json:"totalSeasons,omitempty"`
 	TotalEpisodes int                `json:"totalEpisodes,omitempty"`
+	Author        string             `json:"author,omitempty"`
+	Narrator      string             `json:"narrator,omitempty"`
+	ISBN          string             `json:"isbn,omitempty"`
+	Format        string             `json:"format,omitempty"`
 }
 
 // Image is an artwork file. Path is set once the file is on disk; URL is a

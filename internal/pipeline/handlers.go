@@ -13,6 +13,7 @@ import (
 
 	"github.com/hibiken/asynq"
 
+	"github.com/flixermedia/flixer-indexer/internal/books"
 	"github.com/flixermedia/flixer-indexer/internal/config"
 	"github.com/flixermedia/flixer-indexer/internal/flixerclient"
 	"github.com/flixermedia/flixer-indexer/internal/images"
@@ -343,7 +344,7 @@ func (p *Pipeline) handleRefresh(ctx context.Context, t *asynq.Task) error {
 		return err
 	}
 	switch req.ItemType {
-	case models.ItemSeries, models.ItemSeason, models.ItemAlbum:
+	case models.ItemSeries, models.ItemSeason, models.ItemAlbum, models.ItemAudiobook:
 		// A container refresh re-indexes every item beneath it.
 		err := scanner.ScanBranch(ctx, lib, req.Path, func(w models.Work) error {
 			w.Force, w.Untracked, w.Priority = true, true, req.Priority
@@ -490,7 +491,24 @@ func (p *Pipeline) handleIdentify(ctx context.Context, t *asynq.Task) error {
 		}
 	}
 
-	if item.Type == models.ItemTrack && (len(w.Jobs) == 0 || hasJob(w, "descriptions", "lyrics", "fileData")) {
+	if item.Type == models.ItemBook && strings.EqualFold(filepath.Ext(item.Path), ".epub") {
+		if meta, err := books.ExtractEPUB(item.Path); err == nil {
+			if meta.Title != "" {
+				item.Metadata.Title = meta.Title
+			}
+			if meta.Author != "" {
+				item.Metadata.Author = meta.Author
+			}
+			if meta.Description != "" && item.Metadata.Overview == "" {
+				item.Metadata.Overview = meta.Description
+			}
+			if meta.ISBN != "" {
+				item.Metadata.ISBN = meta.ISBN
+			}
+		}
+	}
+
+	if (item.Type == models.ItemTrack || (item.Type == models.ItemAudiobook && item.RootID != "" && item.RelativePath != "")) && (len(w.Jobs) == 0 || hasJob(w, "descriptions", "lyrics", "fileData")) {
 		res, err := p.Probe.Probe(ctx, item.Path)
 		if err != nil {
 			p.logger(ctx).Warn("track probe failed", "path", item.Path, "error", err)
@@ -589,6 +607,9 @@ func (p *Pipeline) handleMetadata(ctx context.Context, t *asynq.Task) error {
 			} else if w.ManualMatch {
 				return fmt.Errorf("cannot resolve a manual match: no metadata provider is configured")
 			}
+			if w.Item.Type == models.ItemBook || w.Item.Type == models.ItemAudiobook {
+				p.enrichBookFromOpenLibrary(ctx, &w)
+			}
 		} else if w.Item.MatchConfidence == "" && len(w.Item.ProviderIDs) > 0 {
 			w.Item.MatchConfidence = models.MatchConfidenceHigh
 			w.Item.MatchEvidence = "nfo_provider_id"
@@ -686,6 +707,64 @@ func (p *Pipeline) lookup(ctx context.Context, reg *registry.Registry, w *models
 	return nil
 }
 
+func (p *Pipeline) enrichBookFromOpenLibrary(ctx context.Context, w *models.Work) {
+	item := &w.Item
+	if item.Metadata.Overview != "" && item.Metadata.Author != "" && item.Metadata.Year > 0 && item.Metadata.ISBN != "" && len(item.Images) > 0 {
+		return
+	}
+	title := firstNonEmpty(item.Metadata.Title, w.Hints.Title)
+	author := firstNonEmpty(item.Metadata.Author, w.Hints.Artist)
+	isbn := firstNonEmpty(item.Metadata.ISBN, item.ProviderIDs["isbn"])
+	ol, err := books.LookupOpenLibrary(ctx, title, author, isbn)
+	if err != nil {
+		p.logger(ctx).Warn("openlibrary lookup failed", "title", title, "error", err)
+		return
+	}
+	if ol == nil {
+		return
+	}
+	if item.ProviderIDs == nil {
+		item.ProviderIDs = map[string]string{}
+	}
+	if ol.OpenLibraryID != "" && item.ProviderIDs["openlibrary"] == "" {
+		item.ProviderIDs["openlibrary"] = ol.OpenLibraryID
+	}
+	if ol.ISBN != "" && item.ProviderIDs["isbn"] == "" {
+		item.ProviderIDs["isbn"] = ol.ISBN
+	}
+	if item.Metadata.Author == "" && ol.Author != "" {
+		item.Metadata.Author = ol.Author
+	}
+	if item.Metadata.Overview == "" && ol.Description != "" {
+		item.Metadata.Overview = ol.Description
+	}
+	if item.Metadata.ISBN == "" && ol.ISBN != "" {
+		item.Metadata.ISBN = ol.ISBN
+	}
+	if item.Metadata.Year == 0 && ol.Year > 0 {
+		item.Metadata.Year = ol.Year
+	}
+	if len(item.Metadata.Genres) == 0 && len(ol.Genres) > 0 {
+		item.Metadata.Genres = ol.Genres
+	}
+	if ol.CoverURL != "" {
+		hasPoster := false
+		for _, img := range item.Images {
+			if img.Type == models.ImagePoster {
+				hasPoster = true
+				break
+			}
+		}
+		if !hasPoster {
+			item.Images = append(item.Images, models.Image{
+				Type:     models.ImagePoster,
+				URL:      ol.CoverURL,
+				Provider: "openlibrary",
+			})
+		}
+	}
+}
+
 // seriesIDs resolves a series' provider ids for its seasons and episodes.
 // Lookups are cached by the registry, so repeating this per episode is cheap.
 func (p *Pipeline) seriesIDs(ctx context.Context, reg *registry.Registry, h models.Hints, requireIDMatch bool) (map[string]string, error) {
@@ -755,6 +834,32 @@ func (p *Pipeline) handleImages(ctx context.Context, t *asynq.Task) error {
 		}
 	}
 
+	if item.Type == models.ItemBook && !have[models.ImagePoster] {
+		var coverData []byte
+		switch strings.ToLower(filepath.Ext(item.Path)) {
+		case ".epub":
+			if meta, err := books.ExtractEPUB(item.Path); err == nil {
+				coverData = meta.Cover
+			}
+		case ".cbz":
+			if data, err := books.ExtractCBZCover(item.Path); err == nil {
+				coverData = data
+			}
+		}
+		if len(coverData) > 0 {
+			if img, err := p.Images.SaveBytes(place, models.Image{Type: models.ImagePoster, Provider: "embedded"}, 0, coverData); err == nil {
+				local = append(local, img)
+				have[models.ImagePoster] = true
+			}
+		}
+	}
+	if item.Type == models.ItemAudiobook && !have[models.ImagePoster] {
+		if img, ok := p.embeddedCover(ctx, place); ok {
+			local = append(local, img)
+			have[models.ImagePoster] = true
+		}
+	}
+
 	saved := map[string]int{}
 	seen := map[string]bool{}
 	for _, c := range candidates {
@@ -797,7 +902,7 @@ func (p *Pipeline) handleImages(ctx context.Context, t *asynq.Task) error {
 func (p *Pipeline) embeddedCover(ctx context.Context, place images.Placement) (models.Image, bool) {
 	var first string
 	_ = filepath.WalkDir(place.Item.Path, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && naming.IsAudio(d.Name()) {
+		if err == nil && !d.IsDir() && (naming.IsAudio(d.Name()) || naming.IsAudiobook(d.Name())) {
 			first = path
 			return filepath.SkipAll
 		}
@@ -833,8 +938,8 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 
 	if len(w.Jobs) == 0 || hasJob(w, "fileData", "lyrics") {
 		switch item.Type {
-		case models.ItemMovie, models.ItemEpisode, models.ItemVideo, models.ItemTrack:
-			if item.Technical == nil {
+		case models.ItemMovie, models.ItemEpisode, models.ItemVideo, models.ItemTrack, models.ItemAudiobook:
+			if item.Technical == nil && item.RelativePath != "" {
 				res, err := p.Probe.Probe(ctx, item.Path)
 				switch {
 				case err == nil:

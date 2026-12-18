@@ -65,7 +65,7 @@ func scanBranch(ctx context.Context, lib models.Library, path string, emit Emit,
 	found := false
 	directory := false
 	capture := func(w models.Work) error {
-		ancestor := includeAncestors && directory && (w.Item.Type == models.ItemSeries || w.Item.Type == models.ItemSeason || w.Item.Type == models.ItemAlbum) && within(path, w.Item.Path)
+		ancestor := includeAncestors && directory && (w.Item.Type == models.ItemSeries || w.Item.Type == models.ItemSeason || w.Item.Type == models.ItemAlbum || w.Item.Type == models.ItemAudiobook) && within(path, w.Item.Path)
 		if !within(w.Item.Path, path) && !ancestor {
 			return nil
 		}
@@ -131,6 +131,8 @@ func (s *scan) run() error {
 		return s.music(s.folder.AbsolutePath)
 	case models.LibraryHomeVideos:
 		return s.homeVideos(s.folder.AbsolutePath)
+	case models.LibraryBooks:
+		return s.books(s.folder.AbsolutePath, true)
 	default:
 		return s.mixed()
 	}
@@ -273,6 +275,153 @@ func (s *scan) homeVideos(dir string) error {
 		}
 	}
 	return nil
+}
+
+func (s *scan) books(dir string, isRoot bool) error {
+	if !s.wanted(dir) {
+		return nil
+	}
+	list, err := s.entries(dir)
+	if err != nil {
+		return err
+	}
+	var bookFiles []os.DirEntry
+	var audioFiles []os.DirEntry
+	var subDirs []os.DirEntry
+	for _, e := range list {
+		if strings.HasPrefix(e.Name(), ".") || naming.IsExtra(e.Name()) {
+			continue
+		}
+		if e.IsDir() {
+			subDirs = append(subDirs, e)
+			continue
+		}
+		if naming.IsBook(e.Name()) {
+			bookFiles = append(bookFiles, e)
+			continue
+		}
+		if naming.IsAudiobook(e.Name()) {
+			audioFiles = append(audioFiles, e)
+		}
+	}
+
+	if !(isGenericAudioDir(filepath.Base(dir)) && len(audioFiles) > 0) {
+		for _, e := range bookFiles {
+			p := filepath.Join(dir, e.Name())
+			if !s.wanted(p) {
+				continue
+			}
+			ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(e.Name())), ".")
+			parsed := naming.ParseTitle(naming.Base(p))
+			title := parsed.Title
+			var author string
+			if parts := strings.SplitN(naming.Base(p), " - ", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
+				author = strings.TrimSpace(parts[0])
+				title = naming.ParseTitle(strings.TrimSpace(parts[1])).Title
+			} else if !isRoot {
+				author = filepath.Base(dir)
+			}
+			item := s.base(models.ItemBook, p)
+			item.ProviderIDs = parsed.IDs
+			item.Metadata = models.Metadata{
+				Title:  title,
+				Year:   parsed.Year,
+				Author: author,
+				Format: ext,
+			}
+			if err := s.send(models.Work{Item: item, Hints: models.Hints{Title: title, Year: parsed.Year, Artist: author}}); err != nil {
+				return err
+			}
+		}
+	}
+
+	isMultiTrack := len(audioFiles) > 1 && !allM4B(audioFiles)
+	if !isRoot && (isMultiTrack || (len(audioFiles) == 1 && isGenericAudioDir(filepath.Base(dir)))) {
+		titleDir := dir
+		if isGenericAudioDir(filepath.Base(dir)) {
+			if parent := filepath.Dir(dir); !samePath(parent, s.folder.AbsolutePath) {
+				titleDir = parent
+			}
+		}
+		parsed := naming.ParseTitle(filepath.Base(titleDir))
+		var author string
+		if parentDir := filepath.Dir(titleDir); !samePath(parentDir, s.folder.AbsolutePath) {
+			author = filepath.Base(parentDir)
+		}
+		ab := s.base(models.ItemAudiobook, dir)
+		ab.ProviderIDs = parsed.IDs
+		ab.Metadata = models.Metadata{Title: parsed.Title, Year: parsed.Year, Author: author, Format: "audiobook"}
+		if err := s.send(models.Work{Item: ab, Hints: models.Hints{Title: parsed.Title, Year: parsed.Year, Artist: author}}); err != nil {
+			return err
+		}
+		for idx, e := range audioFiles {
+			p := filepath.Join(dir, e.Name())
+			if !s.wanted(p) {
+				continue
+			}
+			tr := naming.ParseTrack(naming.Base(p))
+			num := tr.Number
+			if num == 0 {
+				num = idx + 1
+			}
+			ti := s.base(models.ItemTrack, p)
+			ti.ParentPath = dir
+			ti.Metadata = models.Metadata{Title: tr.Title, TrackNumber: num, DiscNumber: tr.Disc}
+			if err := s.send(models.Work{Item: ti, Hints: models.Hints{Title: tr.Title, SeriesPath: dir}}); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, e := range audioFiles {
+			p := filepath.Join(dir, e.Name())
+			if !s.wanted(p) {
+				continue
+			}
+			parsed := naming.ParseTitle(naming.Base(p))
+			var author string
+			if !isRoot {
+				dirName := filepath.Base(dir)
+				if strings.EqualFold(dirName, parsed.Title) || isGenericAudioDir(dirName) {
+					if parentDir := filepath.Dir(dir); !samePath(parentDir, s.folder.AbsolutePath) {
+						author = filepath.Base(parentDir)
+					}
+				} else {
+					author = dirName
+				}
+			}
+			ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(e.Name())), ".")
+			ab := s.base(models.ItemAudiobook, p)
+			ab.ProviderIDs = parsed.IDs
+			ab.Metadata = models.Metadata{Title: parsed.Title, Year: parsed.Year, Author: author, Format: ext}
+			if err := s.send(models.Work{Item: ab, Hints: models.Hints{Title: parsed.Title, Year: parsed.Year, Artist: author}}); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, e := range subDirs {
+		if err := s.books(filepath.Join(dir, e.Name()), false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isGenericAudioDir(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "audiobook", "audiobooks", "audio":
+		return true
+	}
+	return false
+}
+
+func allM4B(entries []os.DirEntry) bool {
+	for _, e := range entries {
+		if strings.ToLower(filepath.Ext(e.Name())) != ".m4b" {
+			return false
+		}
+	}
+	return len(entries) > 0
 }
 
 // shows treats each direct child directory as a series.

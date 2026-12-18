@@ -111,6 +111,8 @@ func IsSatisfiedForFlixerDB(kind string, meta models.Metadata, imgs []models.Ima
 	case models.ItemAlbum, models.ItemTrack:
 		hasArtist := strings.TrimSpace(meta.Artist) != "" || strings.TrimSpace(meta.AlbumArtist) != ""
 		return meta.Year > 0 && len(meta.Genres) > 0 && hasArtist
+	case models.ItemBook, models.ItemAudiobook:
+		return strings.TrimSpace(meta.Overview) != "" || strings.TrimSpace(meta.Author) != "" || strings.TrimSpace(meta.ISBN) != ""
 	default:
 		return false
 	}
@@ -428,6 +430,24 @@ func (c *Client) contributeItemWithParent(ctx context.Context, kind string, res 
 		"discNumber":    res.Meta.DiscNumber,
 		"genres":        res.Meta.Genres,
 		"externalIds":   res.IDs,
+	}
+	if kind == models.ItemBook || kind == models.ItemAudiobook {
+		extra := map[string]any{}
+		if v := strings.TrimSpace(res.Meta.Author); v != "" {
+			extra["author"] = v
+		}
+		if v := strings.TrimSpace(res.Meta.Narrator); v != "" {
+			extra["narrator"] = v
+		}
+		if v := strings.TrimSpace(res.Meta.ISBN); v != "" {
+			extra["isbn"] = v
+		}
+		if v := strings.TrimSpace(res.Meta.Format); v != "" {
+			extra["format"] = v
+		}
+		if len(extra) > 0 {
+			payload["extra"] = extra
+		}
 	}
 	if parentID != "" {
 		payload["parentId"] = parentID
