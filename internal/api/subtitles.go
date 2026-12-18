@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -95,8 +96,23 @@ func (s *Server) subtitleFailure(w http.ResponseWriter, err error) {
 
 func (s *Server) subtitleList(w http.ResponseWriter, r *http.Request) {
 	var req subtitleRequest
-	if !decode(w, r, &req) {
-		return
+	if len(body(r)) > 0 {
+		if !decode(w, r, &req) {
+			return
+		}
+	} else {
+		q := r.URL.Query()
+		req.Path = q.Get("path")
+		req.Type = q.Get("type")
+		req.Title = q.Get("title")
+		req.SeriesTitle = q.Get("seriesTitle")
+		req.Year, _ = strconv.Atoi(q.Get("year"))
+		if v, err := strconv.Atoi(q.Get("season")); err == nil {
+			req.Season = &v
+		}
+		if v, err := strconv.Atoi(q.Get("episode")); err == nil {
+			req.Episode = &v
+		}
 	}
 	path, ok := s.videoPath(w, r, req.Path)
 	if !ok {
@@ -190,8 +206,16 @@ func (s *Server) subtitleDownload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) subtitleDelete(w http.ResponseWriter, r *http.Request) {
 	var req subtitleRequest
-	if !decode(w, r, &req) {
-		return
+	if len(body(r)) > 0 {
+		if !decode(w, r, &req) {
+			return
+		}
+	} else {
+		q := r.URL.Query()
+		req.Path = q.Get("path")
+		req.File = q.Get("file")
+		req.Type = q.Get("type")
+		req.Title = q.Get("title")
 	}
 	path, ok := s.videoPath(w, r, req.Path)
 	if !ok {

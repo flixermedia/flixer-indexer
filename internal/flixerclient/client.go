@@ -22,17 +22,17 @@ import (
 
 // Endpoints flixer is expected to expose.
 const (
-	librariesPath       = "/api/indexer/libraries"
-	settingsPath        = "/api/indexer/settings"
-	itemsPath           = "/api/indexer/media/items"
-	manualMatchPath     = "/api/indexer/media/manual-match"
-	lyricsPath          = "/api/indexer/media/items/"
-	introSyncPath       = "/api/indexer/media/intro-sync"
-	introSavePath       = "/api/indexer/media/intro-segments"
-	scanStatePath       = "/api/indexer/media/scan-state"
-	scanSeenPath        = "/api/indexer/media/scan-seen"
+	librariesPath       = "/api/v1/indexer/libraries"
+	settingsPath        = "/api/v1/indexer/settings"
+	itemsPath           = "/api/v1/indexer/media/items"
+	manualMatchPath     = "/api/v1/indexer/media/manual-match"
+	lyricsPath          = "/api/v1/indexer/media/items/"
+	introSyncPath       = "/api/v1/indexer/media/intro-sync"
+	introSavePath       = "/api/v1/indexer/media/intro-segments"
+	scanStatePath       = "/api/v1/indexer/media/scan-state"
+	scanSeenPath        = "/api/v1/indexer/media/scan-seen"
 	librariesPathSuffix = "/remove-paths"
-	permissionErrorPath = "/api/indexer/permission-error"
+	permissionErrorPath = "/api/v1/indexer/permission-error"
 )
 
 // PermissionErrorReport describes a filesystem permission failure to forward to flixer admins.
@@ -172,7 +172,7 @@ func (c *Client) CallPluginHost(ctx context.Context, pluginID string, calls []js
 	var body struct {
 		Results []json.RawMessage `json:"results"`
 	}
-	path := "/api/indexer/plugins/" + url.PathEscape(pluginID) + "/host-calls"
+	path := "/api/v1/indexer/plugins/" + url.PathEscape(pluginID) + "/host-calls"
 	err := c.do(ctx, http.MethodPost, path, struct {
 		Calls []json.RawMessage `json:"calls"`
 	}{Calls: calls}, &body)

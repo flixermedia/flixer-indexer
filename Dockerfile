@@ -42,6 +42,6 @@ USER indexer
 EXPOSE 8092
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
-    CMD curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/flixer-indexer"]

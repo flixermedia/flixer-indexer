@@ -30,17 +30,17 @@ func TestPersonImageServedFromCacheAndRestrictedToProviders(t *testing.T) {
 	}
 	h := (&Server{Secret: secret, CachePath: cache, Log: slog.Default()}).Handler()
 
-	rec := do(h, "POST", "/internal/people/image", personImageRequest{ID: personID, URL: photo}, true)
+	rec := do(h, "POST", "/api/v1/people/images", personImageRequest{ID: personID, URL: photo}, true)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" || rec.Body.String() != "jpeg bytes" {
 		t.Fatalf("cached photo = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	for _, bad := range []string{"http://image.tmdb.org/a.jpg", "https://evil.example/a.jpg", "https://user:pw@image.tmdb.org/a.jpg", ""} {
-		if rec := do(h, "POST", "/internal/people/image", personImageRequest{ID: personID, URL: bad}, true); rec.Code != http.StatusBadRequest {
+		if rec := do(h, "POST", "/api/v1/people/images", personImageRequest{ID: personID, URL: bad}, true); rec.Code != http.StatusBadRequest {
 			t.Errorf("%q = %d", bad, rec.Code)
 		}
 	}
 
-	if rec := do(h, "POST", "/internal/people/image", personImageRequest{ID: personID, URL: photo}, false); rec.Code != http.StatusUnauthorized {
+	if rec := do(h, "POST", "/api/v1/people/images", personImageRequest{ID: personID, URL: photo}, false); rec.Code != http.StatusUnauthorized {
 		t.Errorf("unsigned = %d", rec.Code)
 	}
 }
@@ -99,7 +99,7 @@ func TestPersonImagePutGetDeleteAndFlixerDbHost(t *testing.T) {
 	h := (&Server{Secret: secret, CachePath: cache, Log: slog.Default()}).Handler()
 
 	// PUT custom photo
-	putReq := httptest.NewRequest(http.MethodPut, "/internal/people/image/"+personID, bytes.NewReader(pngData.Bytes()))
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/people/"+personID+"/image", bytes.NewReader(pngData.Bytes()))
 	auth.Sign(secret, putReq, pngData.Bytes(), time.Now())
 	putRec := httptest.NewRecorder()
 	h.ServeHTTP(putRec, putReq)
@@ -108,17 +108,17 @@ func TestPersonImagePutGetDeleteAndFlixerDbHost(t *testing.T) {
 	}
 
 	// GET cached photo
-	getRec := do(h, http.MethodGet, "/internal/people/image/"+personID, nil, true)
+	getRec := do(h, http.MethodGet, "/api/v1/people/"+personID+"/image", nil, true)
 	if getRec.Code != http.StatusOK || getRec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("GET = %d %q", getRec.Code, getRec.Header().Get("Content-Type"))
 	}
 
 	// DELETE cached photo
-	delRec := do(h, http.MethodDelete, "/internal/people/image/"+personID, nil, true)
+	delRec := do(h, http.MethodDelete, "/api/v1/people/"+personID+"/image", nil, true)
 	if delRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE = %d", delRec.Code)
 	}
-	if getRecAfter := do(h, http.MethodGet, "/internal/people/image/"+personID, nil, true); getRecAfter.Code != http.StatusNotFound {
+	if getRecAfter := do(h, http.MethodGet, "/api/v1/people/"+personID+"/image", nil, true); getRecAfter.Code != http.StatusNotFound {
 		t.Fatalf("GET after delete = %d", getRecAfter.Code)
 	}
 }

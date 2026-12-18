@@ -142,7 +142,7 @@ func TestManualMatch(t *testing.T) {
 
 func TestPluginHostCallsAreSigned(t *testing.T) {
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/indexer/plugins/flixer.example/host-calls" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/indexer/plugins/flixer.example/host-calls" {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		var body struct {
