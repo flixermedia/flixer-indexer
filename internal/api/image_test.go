@@ -16,17 +16,17 @@ func TestImageServedFromCacheOnly(t *testing.T) {
 	}
 	h := (&Server{Secret: secret, CachePath: cache, Log: slog.Default()}).Handler()
 
-	rec := do(h, "POST", "/internal/image", imageRequest{Path: png}, true)
+	rec := do(h, "POST", "/api/v1/media/images", imageRequest{Path: png}, true)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("cache image = %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if rec := do(h, "POST", "/internal/image", imageRequest{Path: png}, false); rec.Code != http.StatusUnauthorized {
+	if rec := do(h, "POST", "/api/v1/media/images", imageRequest{Path: png}, false); rec.Code != http.StatusUnauthorized {
 		t.Errorf("unsigned = %d", rec.Code)
 	}
-	if rec := do(h, "POST", "/internal/image", imageRequest{Path: filepath.Join(cache, "notes.txt")}, true); rec.Code != http.StatusBadRequest {
+	if rec := do(h, "POST", "/api/v1/media/images", imageRequest{Path: filepath.Join(cache, "notes.txt")}, true); rec.Code != http.StatusBadRequest {
 		t.Errorf("non-image extension = %d", rec.Code)
 	}
-	if rec := do(h, "POST", "/internal/image", imageRequest{Path: "relative/poster.png"}, true); rec.Code != http.StatusNotFound {
+	if rec := do(h, "POST", "/api/v1/media/images", imageRequest{Path: "relative/poster.png"}, true); rec.Code != http.StatusNotFound {
 		t.Errorf("missing relative path = %d", rec.Code)
 	}
 }
@@ -37,7 +37,7 @@ func TestImageOutsideFoldersForbidden(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if rec := do(h, "POST", "/internal/image", imageRequest{Path: outside}, true); rec.Code != http.StatusForbidden {
+	if rec := do(h, "POST", "/api/v1/media/images", imageRequest{Path: outside}, true); rec.Code != http.StatusForbidden {
 		t.Errorf("outside path = %d", rec.Code)
 	}
 }

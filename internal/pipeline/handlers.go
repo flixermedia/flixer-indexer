@@ -461,6 +461,20 @@ func (p *Pipeline) handleIdentify(ctx context.Context, t *asynq.Task) error {
 				}
 			}
 		}
+		seriesNfoValid := true
+		if item.Type == models.ItemSeason || item.Type == models.ItemEpisode {
+			if w.Hints.SeriesPath != "" {
+				path := filepath.Join(w.Hints.SeriesPath, "tvshow.nfo")
+				if data, err := nfo.Read(path); err == nil && len(seriesManualIDs) == 0 {
+					if p.providers(lib) != nil && !tvshowNfoMatchesSeries(w.Hints.SeriesTitle, data) {
+						seriesNfoValid = false
+						p.logger(ctx).Warn("ignoring conflicting tvshow.nfo", "path", path, "expectedSeries", w.Hints.SeriesTitle, "nfoTitle", data.Metadata.Title)
+					} else {
+						w.Hints.SeriesIDs = providers.MergeIDs(w.Hints.SeriesIDs, data.IDs)
+					}
+				}
+			}
+		}
 		if path := nfoPath(*item, root); path != "" {
 			data, err := nfo.Read(path)
 			if err != nil {
@@ -468,17 +482,13 @@ func (p *Pipeline) handleIdentify(ctx context.Context, t *asynq.Task) error {
 			} else {
 				item.NFOPresent = true
 				if len(manualIDs) == 0 && len(seriesManualIDs) == 0 {
-					item.Metadata = data.Metadata
-					item.ProviderIDs = providers.MergeIDs(item.ProviderIDs, data.IDs)
-					w.NFOComplete = data.Complete()
-				}
-			}
-		}
-		if item.Type == models.ItemSeason || item.Type == models.ItemEpisode {
-			if w.Hints.SeriesPath != "" {
-				path := filepath.Join(w.Hints.SeriesPath, "tvshow.nfo")
-				if data, err := nfo.Read(path); err == nil && len(seriesManualIDs) == 0 {
-					w.Hints.SeriesIDs = providers.MergeIDs(w.Hints.SeriesIDs, data.IDs)
+					if p.providers(lib) != nil && (!seriesNfoValid || !nfoMatchesWork(w, data)) {
+						p.logger(ctx).Warn("ignoring conflicting nfo", "path", path, "expectedTitle", firstNonEmpty(w.Hints.Title, w.Hints.SeriesTitle), "nfoTitle", data.Metadata.Title)
+					} else {
+						item.Metadata = data.Metadata
+						item.ProviderIDs = providers.MergeIDs(item.ProviderIDs, data.IDs)
+						w.NFOComplete = data.Complete()
+					}
 				}
 			}
 		}

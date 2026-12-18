@@ -55,43 +55,43 @@ func (s *Server) Handler() http.Handler {
 		s.Bios = bios.New("flixer-indexer")
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /healthz", s.health)
 
 	signed := http.NewServeMux()
-	signed.HandleFunc("POST /internal/scan", s.scan)
-	signed.HandleFunc("POST /internal/refresh", s.refresh)
-	signed.HandleFunc("POST /internal/nfo/write", s.writeNFO)
-	signed.HandleFunc("GET /internal/scans", s.scans)
-	signed.HandleFunc("GET /internal/stats", s.stats)
-	signed.HandleFunc("GET /internal/tasks", s.tasks)
-	signed.HandleFunc("POST /internal/tasks/{queue}/{id}/cancel", s.cancelTask)
-	signed.HandleFunc("POST /internal/tasks/{queue}/{id}/retry", s.retryTask)
-	signed.HandleFunc("POST /internal/queues/{queue}/cancel-active", s.cancelActive)
-	signed.HandleFunc("POST /internal/libraries/{id}/cancel-tasks", s.cancelLibraryTasks)
-	signed.HandleFunc("POST /internal/queues/{queue}/clear-failed", s.clearFailed)
-	signed.HandleFunc("POST /internal/queues/{queue}/pause", s.pause(true))
-	signed.HandleFunc("POST /internal/queues/{queue}/resume", s.pause(false))
-	signed.HandleFunc("GET /internal/concurrency", s.getConcurrency)
-	signed.HandleFunc("POST /internal/concurrency", s.setConcurrency)
-	signed.HandleFunc("POST /internal/image", s.image)
-	signed.HandleFunc("POST /internal/theme", s.theme)
-	signed.HandleFunc("POST /internal/theme/exists", s.themeExists)
-	signed.HandleFunc("POST /internal/themes/check", s.checkThemes)
-	signed.HandleFunc("POST /internal/themes/queue", s.queueThemes)
-	signed.HandleFunc("POST /internal/intro/queue", s.queueIntroSegments)
-	signed.HandleFunc("POST /internal/people/image", s.personImage)
-	signed.HandleFunc("GET /internal/people/image/{id}", s.getPersonImage)
-	signed.HandleFunc("PUT /internal/people/image/{id}", s.putPersonImage)
-	signed.HandleFunc("DELETE /internal/people/image/{id}", s.deletePersonImage)
-	signed.HandleFunc("POST /internal/people/bio", s.personBio)
-	signed.HandleFunc("POST /internal/subtitles/list", s.subtitleList)
-	signed.HandleFunc("POST /internal/subtitles/search", s.subtitleSearch)
-	signed.HandleFunc("POST /internal/subtitles/download", s.subtitleDownload)
-	signed.HandleFunc("POST /internal/subtitles/delete", s.subtitleDelete)
-	signed.HandleFunc("POST /internal/settings/reload", s.reload)
-	signed.HandleFunc("GET /internal/plugins", s.plugins)
-	signed.HandleFunc("POST /internal/plugins/invoke", s.invokePlugin)
-	mux.Handle("/internal/", s.authenticate(signed))
+	signed.HandleFunc("POST /api/v1/library/scans", s.scan)
+	signed.HandleFunc("POST /api/v1/library/refresh", s.refresh)
+	signed.HandleFunc("POST /api/v1/library/nfo", s.writeNFO)
+	signed.HandleFunc("GET /api/v1/library/scans", s.scans)
+	signed.HandleFunc("GET /api/v1/library/stats", s.stats)
+	signed.HandleFunc("GET /api/v1/tasks", s.tasks)
+	signed.HandleFunc("DELETE /api/v1/tasks/{queue}/{id}", s.cancelTask)
+	signed.HandleFunc("POST /api/v1/tasks/{queue}/{id}/retry", s.retryTask)
+	signed.HandleFunc("DELETE /api/v1/queues/{queue}/active", s.cancelActive)
+	signed.HandleFunc("DELETE /api/v1/library/{id}/tasks", s.cancelLibraryTasks)
+	signed.HandleFunc("DELETE /api/v1/queues/{queue}/failed", s.clearFailed)
+	signed.HandleFunc("POST /api/v1/queues/{queue}/pause", s.pause(true))
+	signed.HandleFunc("POST /api/v1/queues/{queue}/resume", s.pause(false))
+	signed.HandleFunc("GET /api/v1/queues/concurrency", s.getConcurrency)
+	signed.HandleFunc("PUT /api/v1/queues/concurrency", s.setConcurrency)
+	signed.HandleFunc("POST /api/v1/media/images", s.image)
+	signed.HandleFunc("POST /api/v1/media/themes", s.theme)
+	signed.HandleFunc("POST /api/v1/media/themes/exists", s.themeExists)
+	signed.HandleFunc("POST /api/v1/media/themes/check", s.checkThemes)
+	signed.HandleFunc("POST /api/v1/media/themes/queue", s.queueThemes)
+	signed.HandleFunc("POST /api/v1/media/intros/queue", s.queueIntroSegments)
+	signed.HandleFunc("POST /api/v1/people/images", s.personImage)
+	signed.HandleFunc("GET /api/v1/people/{id}/image", s.getPersonImage)
+	signed.HandleFunc("PUT /api/v1/people/{id}/image", s.putPersonImage)
+	signed.HandleFunc("DELETE /api/v1/people/{id}/image", s.deletePersonImage)
+	signed.HandleFunc("POST /api/v1/people/bio", s.personBio)
+	signed.HandleFunc("GET /api/v1/subtitles", s.subtitleList)
+	signed.HandleFunc("POST /api/v1/subtitles/search", s.subtitleSearch)
+	signed.HandleFunc("POST /api/v1/subtitles/download", s.subtitleDownload)
+	signed.HandleFunc("DELETE /api/v1/subtitles", s.subtitleDelete)
+	signed.HandleFunc("POST /api/v1/settings/reload", s.reload)
+	signed.HandleFunc("GET /api/v1/plugins", s.plugins)
+	signed.HandleFunc("POST /api/v1/plugins/invoke", s.invokePlugin)
+	mux.Handle("/api/v1/", s.authenticate(signed))
 	return mux
 }
 
@@ -190,13 +190,24 @@ func decode(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	writeRawJSON(w, status, map[string]any{"data": v})
+}
+
+func writeRawJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	code := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(msg), " ", "_"))
+	writeRawJSON(w, status, map[string]any{
+		"error": map[string]any{
+			"code":    code,
+			"message": msg,
+			"details": nil,
+		},
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	"github.com/flixermedia/flixer-indexer/internal/models"
+	"github.com/flixermedia/flixer-indexer/internal/nfo"
 	"github.com/flixermedia/flixer-indexer/internal/providers"
 )
 
@@ -100,6 +101,58 @@ func matchingExplicitID(expected, actual map[string]string) bool {
 func sameMatchText(left, right string) bool {
 	left = normalizedMatchText(left)
 	return left != "" && left == normalizedMatchText(right)
+}
+
+func tvshowNfoMatchesSeries(seriesTitle string, data *nfo.Data) bool {
+	if data == nil || normalizedMatchText(seriesTitle) == "" {
+		return true
+	}
+	if normalizedMatchText(data.Metadata.Title) == "" && normalizedMatchText(data.Metadata.OriginalTitle) == "" {
+		return true
+	}
+	return sameMatchText(seriesTitle, data.Metadata.Title) || sameMatchText(seriesTitle, data.Metadata.OriginalTitle)
+}
+
+func nfoMatchesWork(work models.Work, data *nfo.Data) bool {
+	if data == nil {
+		return false
+	}
+	if len(work.Item.ProviderIDs) > 0 {
+		return true
+	}
+	switch work.Item.Type {
+	case models.ItemSeries:
+		return tvshowNfoMatchesSeries(firstNonEmpty(work.Hints.SeriesTitle, work.Hints.Title), data)
+	case models.ItemSeason:
+		if data.Season != nil && work.Item.SeasonNumber != nil && *data.Season != *work.Item.SeasonNumber {
+			return false
+		}
+		return true
+	case models.ItemEpisode:
+		if data.Season != nil && work.Item.SeasonNumber != nil && *data.Season != *work.Item.SeasonNumber {
+			return false
+		}
+		if data.Episode != nil && work.Item.EpisodeNumber != nil && *data.Episode != *work.Item.EpisodeNumber {
+			return false
+		}
+		expected := work.Hints.Title
+		if normalizedMatchText(expected) != "" && normalizedMatchText(data.Metadata.Title) != "" {
+			if !sameMatchText(expected, data.Metadata.Title) && !sameMatchText(expected, data.Metadata.OriginalTitle) {
+				return false
+			}
+		}
+		return true
+	case models.ItemMovie:
+		expected := work.Hints.Title
+		if normalizedMatchText(expected) != "" && normalizedMatchText(data.Metadata.Title) != "" {
+			if !sameMatchText(expected, data.Metadata.Title) && !sameMatchText(expected, data.Metadata.OriginalTitle) {
+				return false
+			}
+		}
+		return true
+	default:
+		return true
+	}
 }
 
 func normalizedMatchText(value string) string {

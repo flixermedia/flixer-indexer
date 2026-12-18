@@ -14,7 +14,7 @@ import (
 	"github.com/flixermedia/flixer-indexer/internal/auth"
 )
 
-const path = "/api/internal/config/indexer"
+const path = "/api/v1/internal/config/indexer"
 
 // Redis is the Redis connection flixer wants the indexer to use.
 type Redis struct {

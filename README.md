@@ -76,12 +76,12 @@ Settings fetched from Flixer take precedence over environment fallbacks. See [`.
 
 | Route | Function |
 | --- | --- |
-| `POST /internal/scan`, `/internal/refresh` | Queue scans or item refreshes. |
-| `GET /internal/scans`, `/internal/stats` | Observe scan progress and metrics. |
-| `GET /internal/tasks` | Inspect queued tasks. |
-| `POST /internal/queues/{queue}/pause`, `/resume` | Pause or resume a queue. |
-| `GET, POST /internal/concurrency` | Manage worker concurrency. |
-| `POST /internal/settings/reload` | Refresh settings from Flixer. |
+| `POST /api/v1/library/scans`, `/api/v1/library/refresh` | Queue scans or item refreshes. |
+| `GET /api/v1/indexer/scans`, `/api/v1/indexer/stats` | Observe scan progress and metrics. |
+| `GET /api/v1/indexer/tasks` | Inspect queued tasks. |
+| `POST /api/v1/indexer/queues/{queue}/pause`, `/resume` | Pause or resume a queue. |
+| `GET, POST /api/v1/indexer/concurrency` | Manage worker concurrency. |
+| `POST /api/v1/settings/reload` | Refresh settings from Flixer. |
 
 All internal routes require timestamped HMAC signatures; keep this service off public networks.
 
