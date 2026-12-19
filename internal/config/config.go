@@ -266,7 +266,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	rescan, err := parseDuration("WATCH_RESCAN_INTERVAL", "0")
+	rescan, err := parseDuration("WATCH_RESCAN_INTERVAL", "15m")
 	if err != nil {
 		return Config{}, err
 	}
