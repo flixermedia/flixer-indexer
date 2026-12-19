@@ -56,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("GET /health", s.health)
 
 	signed := http.NewServeMux()
 	signed.HandleFunc("POST /api/v1/library/scans", s.scan)
