@@ -156,6 +156,7 @@ func (p *Provider) search(ctx context.Context, kind string, q providers.Query) (
 	var res struct {
 		Data []struct {
 			TVDBID flexString `json:"tvdb_id"`
+			Name   string     `json:"name"`
 		} `json:"data"`
 	}
 	if err := p.get(ctx, "/search?"+params.Encode(), &res); err != nil {
@@ -163,6 +164,12 @@ func (p *Provider) search(ctx context.Context, kind string, q providers.Query) (
 	}
 	if len(res.Data) == 0 || res.Data[0].TVDBID == "" {
 		return "", httpx.ErrNotFound
+	}
+	wantTitle := strings.TrimSpace(q.Title)
+	for _, candidate := range res.Data {
+		if candidate.TVDBID != "" && strings.EqualFold(strings.TrimSpace(candidate.Name), wantTitle) {
+			return string(candidate.TVDBID), nil
+		}
 	}
 	return string(res.Data[0].TVDBID), nil
 }
