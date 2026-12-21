@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/hibiken/asynq"
 
@@ -16,7 +18,12 @@ import (
 )
 
 // lyricsRetries is high because lrclib's rate limits and outages are temporary.
-const lyricsRetries = 8
+const (
+	lyricsRetries           = 8
+	lyricsRequestInterval   = time.Second
+	lyricsSpacingWaitMax    = 5 * time.Second
+	lyricsRateLimitCooldown = 5 * time.Minute
+)
 
 // lyricsTask is one track whose lyrics should be downloaded.
 type lyricsTask struct {
@@ -79,8 +86,22 @@ func (p *Pipeline) handleLyrics(ctx context.Context, t *asynq.Task) error {
 		}
 	}
 	if !found {
+		delay, permitErr := p.acquireLyricsPermit(ctx)
+		if permitErr != nil {
+			return permitErr
+		}
+		if delay > 0 {
+			return retryAfter(errors.New("lrclib rate limit cooldown active"), delay)
+		}
 		found, err = lyrics.EnsureInStorage(ctx, p.Lyrics, task.Path, p.LyricsDir, task.TrackID, storage, task.Query)
 		if err != nil {
+			if isLyricsRateLimitError(err) {
+				cooldown, cdErr := p.lyricsCooldown(ctx)
+				if cdErr != nil {
+					return cdErr
+				}
+				return retryAfter(err, cooldown)
+			}
 			p.logger(ctx).Warn("lyrics download failed", "path", task.Path, "error", err)
 			return err
 		}
@@ -121,4 +142,60 @@ func (p *Pipeline) handleLyrics(ctx context.Context, t *asynq.Task) error {
 		return fmt.Errorf("sync track lyrics with flixer: %w", err)
 	}
 	return nil
+}
+
+func isLyricsRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "rate limit") || strings.Contains(msg, "429")
+}
+
+func (p *Pipeline) acquireLyricsPermit(ctx context.Context) (time.Duration, error) {
+	if p.TaskLocks == nil {
+		return 0, nil
+	}
+	const script = `
+local wait = redis.call("PTTL", KEYS[1])
+if wait > 0 then return wait end
+wait = redis.call("PTTL", KEYS[2])
+if wait > 0 then return wait end
+redis.call("PSETEX", KEYS[2], ARGV[1], "1")
+return 0`
+	for {
+		ms, err := p.TaskLocks.Eval(ctx, script, []string{"flixer:lyrics:cooldown:lrclib", "flixer:lyrics:spacing:lrclib"}, lyricsRequestInterval.Milliseconds()).Int64()
+		if err != nil {
+			return 0, fmt.Errorf("check lrclib throttle: %w", err)
+		}
+		delay := time.Duration(ms) * time.Millisecond
+		if delay <= 0 || delay > lyricsSpacingWaitMax {
+			return delay, nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *Pipeline) lyricsCooldown(ctx context.Context) (time.Duration, error) {
+	if p.TaskLocks == nil {
+		return lyricsRateLimitCooldown, nil
+	}
+	const script = `
+local old = redis.call("PTTL", KEYS[1])
+if old < tonumber(ARGV[1]) then redis.call("PSETEX", KEYS[1], ARGV[1], "1") end
+return old`
+	prev, err := p.TaskLocks.Eval(ctx, script, []string{"flixer:lyrics:cooldown:lrclib"}, lyricsRateLimitCooldown.Milliseconds()).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("save lrclib cooldown: %w", err)
+	}
+	if prev <= 0 {
+		p.Log.Warn("lrclib rate limited; lyrics lookups temporarily deferred", "retry_after", lyricsRateLimitCooldown)
+	}
+	return max(lyricsRateLimitCooldown, time.Duration(prev)*time.Millisecond), nil
 }

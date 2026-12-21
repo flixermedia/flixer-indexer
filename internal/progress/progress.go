@@ -17,7 +17,8 @@ const (
 	StateComplete = "complete"
 	StateFailed   = "failed"
 
-	ttl = 7 * 24 * time.Hour
+	scansIndexKey = "indexer:scans"
+	ttl           = 7 * 24 * time.Hour
 )
 
 // Scan is a snapshot of one library's most recent scan.
@@ -61,7 +62,7 @@ func (t *Tracker) Start(ctx context.Context, libraryID, scanID string, canPrune 
 	if result == 0 {
 		return errors.New("library cleanup is still running")
 	}
-	return nil
+	return t.rdb.SAdd(ctx, scansIndexKey, libraryID).Err()
 }
 
 func (t *Tracker) Discovered(ctx context.Context, libraryID, scanID string) error {
@@ -188,13 +189,45 @@ func (t *Tracker) Get(ctx context.Context, libraryID string) (*Scan, error) {
 
 // All lists every tracked scan.
 func (t *Tracker) All(ctx context.Context) ([]Scan, error) {
-	var out []Scan
-	iter := t.rdb.Scan(ctx, 0, key("*"), 100).Iterator()
-	prefix := len(key(""))
-	for iter.Next(ctx) {
-		if s, err := t.Get(ctx, iter.Val()[prefix:]); err == nil && s != nil {
-			out = append(out, *s)
+	exists, err := t.rdb.Exists(ctx, scansIndexKey).Result()
+	if err != nil {
+		return nil, err
+	}
+	if exists == 0 {
+		var legacy []string
+		iter := t.rdb.Scan(ctx, 0, key("*"), 1000).Iterator()
+		prefix := len(key(""))
+		for iter.Next(ctx) {
+			legacy = append(legacy, iter.Val()[prefix:])
+		}
+		if err := iter.Err(); err != nil {
+			return nil, err
+		}
+		if len(legacy) > 0 {
+			args := make([]any, len(legacy))
+			for i, id := range legacy {
+				args[i] = id
+			}
+			if err := t.rdb.SAdd(ctx, scansIndexKey, args...).Err(); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return out, iter.Err()
+	ids, err := t.rdb.SMembers(ctx, scansIndexKey).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Scan, 0, len(ids))
+	for _, id := range ids {
+		s, err := t.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if s == nil {
+			_ = t.rdb.SRem(ctx, scansIndexKey, id).Err()
+			continue
+		}
+		out = append(out, *s)
+	}
+	return out, nil
 }
