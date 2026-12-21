@@ -929,6 +929,20 @@ func (p *Pipeline) embeddedCover(ctx context.Context, place images.Placement) (m
 	return img, err == nil
 }
 
+// isPermanentProbeError reports ffprobe failures caused by unreadable or corrupt files so scans don't stall on retries.
+func isPermanentProbeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Invalid argument") ||
+		strings.Contains(msg, "Invalid data found when processing input") ||
+		strings.Contains(msg, "No such file or directory") ||
+		strings.Contains(msg, "Permission denied") ||
+		strings.Contains(msg, "moov atom not found") ||
+		strings.Contains(msg, "End of file")
+}
+
 // handleProbe adds technical details and persists the finished item.
 func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 	w, err := decodeWork(t)
@@ -958,7 +972,7 @@ func (p *Pipeline) handleProbe(ctx context.Context, t *asynq.Task) error {
 					return ctx.Err()
 				default:
 					retried, _ := asynq.GetRetryCount(ctx)
-					if retried < maxRetry {
+					if retried < maxRetry && !isPermanentProbeError(err) {
 						return err
 					}
 					p.logger(ctx).Warn("probe failed; indexing without technical details", "path", item.Path, "error", err)

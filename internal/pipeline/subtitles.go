@@ -118,7 +118,11 @@ func (p *Pipeline) ensureSubtitles(ctx context.Context, item *models.Item, h mod
 		case errors.Is(err, subtitles.ErrNotFound):
 			p.subtitleMisses.Store(item.Path, time.Now())
 		case errors.Is(err, subtitles.ErrQuota):
-			p.logger(ctx).Warn("opensubtitles quota reached; skipping automatic subtitles for now")
+			now := time.Now().Unix()
+			prev := p.subtitleQuotaWarnAt.Load()
+			if now-prev >= 900 && p.subtitleQuotaWarnAt.CompareAndSwap(prev, now) {
+				p.logger(ctx).Warn("opensubtitles quota reached; skipping automatic subtitles for now")
+			}
 			return
 		default:
 			p.logger(ctx).Warn("subtitles unavailable", "path", item.Path, "language", lang, "error", err)

@@ -104,6 +104,7 @@ type Pipeline struct {
 	themesEnabled          atomic.Bool
 	introDBEnabled         atomic.Bool
 	introDBFallbackEnabled atomic.Bool
+	subtitleQuotaWarnAt    atomic.Int64
 	introSyncWake          chan struct{}
 
 	subs           atomic.Pointer[subtitleState]
@@ -478,6 +479,13 @@ func (p *Pipeline) hasQueuedIntroTask(queue, taskType, itemID string) bool {
 
 // StartScan queues a scan of one library.
 func (p *Pipeline) StartScan(ctx context.Context, req models.ScanRequest) (bool, error) {
+	if !req.Force && len(req.Paths) == 0 && !req.TrickplayOnly && len(req.Jobs) == 0 && p.Progress != nil {
+		if cur, err := p.Progress.Get(ctx, req.LibraryID); err == nil && cur != nil {
+			if (cur.State == progress.StateScanning || cur.State == progress.StateIndexing) && cur.Discovered > cur.Done+cur.Failed {
+				return false, nil
+			}
+		}
+	}
 	if p.hasQueuedScan(req) {
 		return false, nil
 	}
