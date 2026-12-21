@@ -18,7 +18,32 @@ import (
 const (
 	introBackfillPageSize    = 250
 	introRateLimitRetryDelay = time.Hour
+	introSpacingWaitMax      = 5 * time.Second
+	introMaxRetry            = 8
 )
+
+func (p *Pipeline) acquireIntroPermit(ctx context.Context, provider string) (time.Duration, error) {
+	for {
+		delay, err := p.introPermit(ctx, provider)
+		if err != nil || delay == 0 || delay > introSpacingWaitMax {
+			return delay, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *Pipeline) enqueueIntroCandidate(ctx context.Context, queue, taskType string, candidate models.IntroSyncCandidate) (bool, error) {
+	if p.hasQueuedIntroTask(queue, taskType, candidate.ID) {
+		return false, nil
+	}
+	return p.Enqueue(ctx, queue, taskType, candidate, introMaxRetry)
+}
 
 func (p *Pipeline) queueIntroSync(ctx context.Context, item models.Item, itemID string) {
 	if !p.introSyncEnabled() || itemID == "" {
@@ -41,7 +66,7 @@ func (p *Pipeline) queueIntroSync(ctx context.Context, item models.Item, itemID 
 		candidate.ProviderIDs = item.ParentProviderIDs
 		candidate.Season, candidate.Episode = item.SeasonNumber, item.EpisodeNumber
 	}
-	if _, err := p.Enqueue(ctx, queue, taskType, candidate, maxRetry); err != nil {
+	if _, err := p.enqueueIntroCandidate(ctx, queue, taskType, candidate); err != nil {
 		p.logger(ctx).Warn("could not queue intro timing sync", "item", itemID, "type", item.Type, "error", err)
 	}
 }
@@ -102,7 +127,7 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 			if p.IntroDB == nil {
 				primaryErr = errors.New("TheIntroDB client is unavailable")
 			} else {
-				delay, err := p.introPermit(ctx, "theintrodb")
+				delay, err := p.acquireIntroPermit(ctx, "theintrodb")
 				if err != nil {
 					return err
 				}
@@ -137,7 +162,7 @@ func (p *Pipeline) handleIntroSync(ctx context.Context, task *asynq.Task, itemTy
 				err := errors.New("IntroDB fallback client is unavailable")
 				return err
 			}
-			delay, err := p.introPermit(ctx, "introdb")
+			delay, err := p.acquireIntroPermit(ctx, "introdb")
 			if err != nil {
 				return err
 			}
@@ -261,7 +286,7 @@ func (p *Pipeline) QueueIntroBackfill(ctx context.Context, libraryID, itemType s
 			if candidate.Type != itemType || candidate.ID == "" {
 				continue
 			}
-			added, err := p.Enqueue(ctx, queue, taskType, candidate, maxRetry)
+			added, err := p.enqueueIntroCandidate(ctx, queue, taskType, candidate)
 			if err != nil {
 				return queued, fmt.Errorf("queue intro timing for %s: %w", candidate.ID, err)
 			}

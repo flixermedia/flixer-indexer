@@ -442,6 +442,37 @@ func (p *Pipeline) hasQueuedScan(req models.ScanRequest) bool {
 	return false
 }
 
+func (p *Pipeline) hasQueuedIntroTask(queue, taskType, itemID string) bool {
+	if p.Inspector == nil || itemID == "" {
+		return false
+	}
+	listers := []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){
+		p.Inspector.ListActiveTasks,
+		p.Inspector.ListPendingTasks,
+		p.Inspector.ListScheduledTasks,
+		p.Inspector.ListRetryTasks,
+	}
+	for _, listFn := range listers {
+		tasks, err := listFn(queue, asynq.PageSize(1000))
+		if err != nil {
+			continue
+		}
+		for _, task := range tasks {
+			if task.Type != taskType {
+				continue
+			}
+			var existing models.IntroSyncCandidate
+			if json.Unmarshal(task.Payload, &existing) != nil {
+				continue
+			}
+			if existing.ID == itemID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // StartScan queues a scan of one library.
 func (p *Pipeline) StartScan(ctx context.Context, req models.ScanRequest) (bool, error) {
 	if p.hasQueuedScan(req) {
