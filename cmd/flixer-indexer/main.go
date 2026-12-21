@@ -140,6 +140,7 @@ func run() error {
 	tracker := progress.New(rdb)
 	store := images.NewStore(cfg.CachePath, cfg.FFmpegPath, cfg.UserAgent)
 	pipe := pipeline.New(client, store, probe.New(cfg.FFprobePath), tracker, queue, log)
+	pipe.Inspector = inspector
 	pipe.TaskLocks = rdb
 	pipe.SubtitleDir = cfg.SubtitleDir
 	pipe.TaskLogs = tasklog.NewWithFallback(taskFallback)

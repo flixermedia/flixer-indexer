@@ -451,6 +451,9 @@ func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
 		err = s.Inspector.CancelProcessing(id)
 	} else {
 		err = s.Inspector.DeleteTask(queue, id)
+		if err == nil && s.Pipeline != nil {
+			s.Pipeline.ForceReleaseTaskLock(info.Type, info.Payload)
+		}
 	}
 	if err != nil {
 		writeError(w, http.StatusConflict, "task could not be cancelled")
@@ -508,6 +511,9 @@ func (s *Server) cancelLibraryTasks(w http.ResponseWriter, r *http.Request) {
 					err = s.Inspector.CancelProcessing(t.ID)
 				} else {
 					err = s.Inspector.DeleteTask(queue, t.ID)
+					if err == nil && s.Pipeline != nil {
+						s.Pipeline.ForceReleaseTaskLock(t.Type, t.Payload)
+					}
 				}
 				if err == nil {
 					cancelled++

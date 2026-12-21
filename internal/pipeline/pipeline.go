@@ -88,6 +88,7 @@ type Pipeline struct {
 	LyricsDir string
 	Progress  *progress.Tracker
 	Queue     *asynq.Client
+	Inspector *asynq.Inspector
 	TaskLocks redis.UniversalClient
 	Log       *slog.Logger
 	// TaskLogs adds Logger correlation to task records; nil disables it.
@@ -315,17 +316,7 @@ func taskItemLockKey(typ string, payload []byte) string {
 	if typ == TypeScan {
 		var request models.ScanRequest
 		if json.Unmarshal(payload, &request) == nil {
-			libraryID = request.LibraryID
-			if len(request.Paths) == 0 {
-				itemType, path = "library", "library"
-			} else {
-				paths := make([]string, len(request.Paths))
-				for i, target := range request.Paths {
-					paths[i] = filepath.Clean(target)
-				}
-				sort.Strings(paths)
-				itemType, path = "paths", strings.Join(paths, "\x00")
-			}
+			libraryID, itemType, path = request.LibraryID, "scan", scanScopeKey(request)
 		}
 	}
 	if typ == TypeChange {
@@ -386,8 +377,76 @@ func (p *Pipeline) releaseFinishedTaskLock(ctx context.Context, task *asynq.Task
 	}
 }
 
+// ForceReleaseTaskLock removes any deduplication lock for a task that was cancelled or deleted externally.
+func (p *Pipeline) ForceReleaseTaskLock(typ string, payload []byte) {
+	if p == nil || p.TaskLocks == nil {
+		return
+	}
+	key := taskItemLockKey(typ, payload)
+	if key == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := p.TaskLocks.Del(ctx, key).Err(); err != nil {
+		p.Log.Warn("could not clear item task lock", "key", key, "error", err)
+	}
+}
+
+func scanScopeKey(req models.ScanRequest) string {
+	var scope string
+	if len(req.Paths) == 0 {
+		scope = "library"
+	} else {
+		paths := make([]string, len(req.Paths))
+		for i, target := range req.Paths {
+			paths[i] = filepath.Clean(target)
+		}
+		sort.Strings(paths)
+		scope = "paths:" + strings.Join(paths, "\x00")
+	}
+	jobs := append([]string(nil), req.Jobs...)
+	sort.Strings(jobs)
+	return fmt.Sprintf("%s|%t|%s", scope, req.TrickplayOnly, strings.Join(jobs, ","))
+}
+
+func (p *Pipeline) hasQueuedScan(req models.ScanRequest) bool {
+	if p.Inspector == nil {
+		return false
+	}
+	target := scanScopeKey(req)
+	listers := []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){
+		p.Inspector.ListActiveTasks,
+		p.Inspector.ListPendingTasks,
+		p.Inspector.ListScheduledTasks,
+		p.Inspector.ListRetryTasks,
+	}
+	for _, listFn := range listers {
+		tasks, err := listFn(config.QueueScan, asynq.PageSize(500))
+		if err != nil {
+			continue
+		}
+		for _, task := range tasks {
+			if task.Type != TypeScan {
+				continue
+			}
+			var existing models.ScanRequest
+			if json.Unmarshal(task.Payload, &existing) != nil {
+				continue
+			}
+			if existing.LibraryID == req.LibraryID && scanScopeKey(existing) == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // StartScan queues a scan of one library.
 func (p *Pipeline) StartScan(ctx context.Context, req models.ScanRequest) (bool, error) {
+	if p.hasQueuedScan(req) {
+		return false, nil
+	}
 	return p.Enqueue(ctx, config.QueueScan, TypeScan, req, 0)
 }
 
