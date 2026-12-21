@@ -270,6 +270,7 @@ func (p *Pipeline) Enqueue(ctx context.Context, queue, typ string, payload any, 
 			return false, fmt.Errorf("deduplicate %s task: %w", typ, err)
 		}
 		if !locked {
+			p.markDeduplicatedProgress(ctx, typ, payload)
 			return false, nil
 		}
 	}
@@ -282,12 +283,27 @@ func (p *Pipeline) Enqueue(ctx context.Context, queue, typ string, payload any, 
 		asynq.Timeout(queueTimeout(queue)), asynq.Retention(2*time.Hour))
 	if errors.Is(err, asynq.ErrDuplicateTask) || errors.Is(err, asynq.ErrTaskIDConflict) {
 		p.releaseTaskLock(lockKey, lockToken)
+		p.markDeduplicatedProgress(ctx, typ, payload)
 		return false, nil
 	}
 	if err != nil {
 		p.releaseTaskLock(lockKey, lockToken)
 	}
 	return err == nil, err
+}
+
+func (p *Pipeline) markDeduplicatedProgress(ctx context.Context, typ string, payload any) {
+	if p.Progress == nil {
+		return
+	}
+	work, ok := payload.(models.Work)
+	if !ok || work.Untracked || work.ScanID == "" || work.Item.LibraryID == "" || work.Item.Path == "" {
+		return
+	}
+	if typ != TypeIdentify && typ != TypeMetadata && typ != TypeImages && typ != TypeProbe {
+		return
+	}
+	_ = p.Progress.Done(ctx, work.Item.LibraryID, work.ScanID, progressItemID(work.Item.Type, work.Item.Path))
 }
 
 func newTaskLockToken() (string, error) {
@@ -300,19 +316,6 @@ func newTaskLockToken() (string, error) {
 
 func taskItemLockKey(typ string, payload []byte) string {
 	libraryID, itemType, path := TaskSubject(typ, payload)
-	scanID := ""
-	switch typ {
-	case TypeIdentify, TypeMetadata, TypeImages, TypeProbe:
-		var work models.Work
-		if json.Unmarshal(payload, &work) == nil {
-			scanID = work.ScanID
-		}
-	case TypeTrickplay:
-		var task trickplay.Task
-		if json.Unmarshal(payload, &task) == nil {
-			scanID = task.ScanID
-		}
-	}
 	if typ == TypeScan {
 		var request models.ScanRequest
 		if json.Unmarshal(payload, &request) == nil {
@@ -348,7 +351,7 @@ func taskItemLockKey(typ string, payload []byte) string {
 	if libraryID != "intro" {
 		path = filepath.Clean(path)
 	}
-	sum := sha256.Sum256([]byte(typ + "\x00" + libraryID + "\x00" + itemType + "\x00" + path + "\x00" + scanID))
+	sum := sha256.Sum256([]byte(typ + "\x00" + libraryID + "\x00" + itemType + "\x00" + path))
 	return "flixer:indexer:item-task:" + hex.EncodeToString(sum[:])
 }
 

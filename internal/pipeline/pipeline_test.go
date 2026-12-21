@@ -607,7 +607,7 @@ func TestWriteNFOCreatesSidecarOnlyInsideLibraryRoot(t *testing.T) {
 	}
 }
 
-func TestTrackedWorkDoesNotShareItemLocksWithOtherRuns(t *testing.T) {
+func TestTrackedWorkDeduplicatesAcrossScanRuns(t *testing.T) {
 	item := models.Item{LibraryID: "lib", Type: models.ItemSeries, Path: "/library/show"}
 	lock := func(scanID string) string {
 		data, err := json.Marshal(models.Work{Item: item, ScanID: scanID})
@@ -616,8 +616,8 @@ func TestTrackedWorkDoesNotShareItemLocksWithOtherRuns(t *testing.T) {
 		}
 		return taskItemLockKey(TypeIdentify, data)
 	}
-	if lock("one") == lock("two") || lock("one") == lock("") || lock("one") != lock("one") {
-		t.Fatal("item locks must be stable within a scan and isolated from other work")
+	if lock("one") == "" || lock("one") != lock("two") || lock("one") != lock("") {
+		t.Fatal("item locks must deduplicate the same item across scans")
 	}
 }
 
